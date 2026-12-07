@@ -15,6 +15,7 @@ import {
   renderItemHealthBadges,
   renderItemSummaryBlock,
   renderItemTagsRow,
+  renderOpenFolderControl,
   renderReadmeControl,
   renderTokenBadge,
   renderUsageSnippet,
@@ -149,6 +150,7 @@ export function renderPluginCard(
     skills: p.skills || [],
   };
   const pluginReadmeBtn = renderReadmeControl(p, pluginWalkthrough);
+  const openFolderBtn = renderOpenFolderControl(p.path);
 
   const isProtectedSelf = Boolean(p.isProtectedSelf);
   const protectedTooltip = tr(
@@ -303,8 +305,8 @@ export function renderPluginCard(
       <div class="card-footer">
         ${bundledHtml}
         ${
-          copyPluginBtn || pluginReadmeBtn || keepProjectOnlyBtnHtml
-            ? `<div class="card-actions">${keepProjectOnlyBtnHtml}${pluginReadmeBtn}${copyPluginBtn}</div>`
+          copyPluginBtn || pluginReadmeBtn || openFolderBtn || keepProjectOnlyBtnHtml
+            ? `<div class="card-actions">${keepProjectOnlyBtnHtml}${pluginReadmeBtn}${openFolderBtn}${copyPluginBtn}</div>`
             : ''
         }
         ${exemptionHelperHtml}
@@ -471,6 +473,7 @@ export function renderSkillCard(
       <div class="card-footer">
         <div class="card-actions">
           ${renderReadmeControl(s, skillWalkthrough)}
+          ${renderOpenFolderControl(s.path)}
           ${
             scope === 'global'
               ? alreadyCopiedSkill

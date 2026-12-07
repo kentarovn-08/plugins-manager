@@ -404,6 +404,21 @@ export function wireSettingsModal({
     applyDirectoryOverride('projectDir', els.projectPathInput, tr('toast.updatedProjectDir', 'Updated Active Project folder.'))
   );
 
+  const openScopeFolder = async (scope) => {
+    try {
+      await postJson('./api/open-folder', {
+        scope,
+        projectDir: state.selectedProjectDir,
+      });
+      showToast(tr('toast.openedFolder', 'Opened folder'));
+    } catch (err) {
+      showToast(err.message || tr('toast.openFolderFailed', 'Could not open folder.'));
+    }
+  };
+
+  els.openGlobalFolderBtn?.addEventListener('click', () => openScopeFolder('global'));
+  els.openProjectFolderBtn?.addEventListener('click', () => openScopeFolder('project'));
+
   els.resetPathsBtn?.addEventListener('click', async () => {
     try {
       const out = await postJson('./api/paths', { reset: true });

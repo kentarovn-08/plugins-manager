@@ -1,5 +1,5 @@
 import { getTagsById, registerDocsTarget, state } from '../core/state.js';
-import { escapeHtml, tr } from '../core/ui-utils.js';
+import { escapeHtml, FOLDER_ICON_SVG, tr } from '../core/ui-utils.js';
 import { matchesFeatureQuery } from '../components/manage-search.js';
 
 export function friendlyTriggerInfo(trigger) {
@@ -117,6 +117,13 @@ export function renderReadmeControl(item, walkthroughItem = null) {
     return `<a class="secondary-btn btn-subtle mini-btn repo-btn-link" href="${escapeHtml(item.github.repoUrl)}#readme" target="_blank" rel="noopener noreferrer" data-tooltip="${escapeHtml(tr('cards.docsExtTooltip', "Open this project's README on GitHub."))}">${escapeHtml(tr('cards.docsExt', 'Docs ↗'))}</a>`;
   }
   return '';
+}
+
+export function renderOpenFolderControl(targetPath) {
+  if (!targetPath) return '';
+  const label = tr('cards.openFolder', 'Open Folder');
+  const tip = tr('cards.openFolderTooltip', 'Open this item’s folder on your computer.');
+  return `<button class="icon-action-btn open-folder-btn" type="button" data-folder-path="${escapeHtml(targetPath)}" data-tooltip="${escapeHtml(tip)}" aria-label="${escapeHtml(label)}">${FOLDER_ICON_SVG}</button>`;
 }
 
 export function renderCardTitle(item, walkthroughItem = null) {
@@ -371,7 +378,10 @@ export function renderRuleCard(r) {
       <div class="card-footer">
         <div class="card-controls-row">
           <span class="badge badge-off" data-tooltip="${escapeHtml(tr('cards.ruleCapTooltip', 'Antigravity caps each rule file at 24 KB.'))}">${kb} KB</span>
-          <button class="secondary-btn edit-rule-link" type="button" data-rule-path="${escapeHtml(r.path)}">${escapeHtml(tr('cards.editInRuleEditor', 'Edit in Rule Editor'))}</button>
+          <div class="card-actions">
+            ${renderOpenFolderControl(r.path)}
+            <button class="secondary-btn mini-btn edit-rule-link" type="button" data-rule-path="${escapeHtml(r.path)}">${escapeHtml(tr('cards.editInRuleEditor', 'Edit in Rule Editor'))}</button>
+          </div>
         </div>
       </div>
     </article>

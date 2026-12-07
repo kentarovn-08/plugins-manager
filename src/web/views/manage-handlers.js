@@ -145,6 +145,22 @@ export function wireManageHandlers({
     });
   });
 
+  els.contentArea.querySelectorAll('.open-folder-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const targetPath = btn.dataset.folderPath || '';
+      if (!targetPath) return;
+      try {
+        await postJson('./api/open-folder', {
+          targetPath,
+          projectDir: state.selectedProjectDir,
+        });
+        showToast(tr('toast.openedFolder', 'Opened folder'));
+      } catch (err) {
+        showToast(err.message || tr('toast.openFolderFailed', 'Could not open folder.'));
+      }
+    });
+  });
+
   els.contentArea.querySelectorAll('.toggle-desc-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.descId;

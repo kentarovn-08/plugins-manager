@@ -11,6 +11,7 @@ import {
   startDeviceFlow,
 } from '../github-backup.mjs';
 import { ts } from '../i18n-server.mjs';
+import { launchFileManager, resolveOpenFolderTarget } from '../open-folder.mjs';
 import { isProtectedSelfPlugin, resolveProtectedSelfIds } from '../self-protection.mjs';
 import { listTrash, moveToTrash, openTrashInExplorer, restoreFromTrash } from '../trash.mjs';
 import {
@@ -248,6 +249,30 @@ export async function handleUtilitiesBackupRoutes(req, res, url, paths, ctx) {
   if (req.method === 'POST' && url.pathname === '/api/trash/open-explorer') {
     const result = await openTrashInExplorer(paths.trashDir);
     return sendJson(res, 200, { ok: true, ...result });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/open-folder') {
+    const body = await readJsonBody(req, undefined, lang);
+    const resolved = await resolveOpenFolderTarget({
+      targetPath: body.targetPath,
+      scope: body.scope,
+      type: body.type,
+      projectDir: body.projectDir,
+      paths,
+      envInfo,
+      lang,
+    });
+    if (!resolved.ok) {
+      return sendJson(res, resolved.status || 400, { error: resolved.error });
+    }
+    const launched = await launchFileManager(resolved.dirPath, {
+      lang,
+      openFolderImpl: options?.openFolderImpl,
+    });
+    if (!launched.ok) {
+      return sendJson(res, launched.status || 500, { error: launched.error });
+    }
+    return sendJson(res, 200, { ok: true, openedPath: launched.openedPath });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/self-uninstall') {

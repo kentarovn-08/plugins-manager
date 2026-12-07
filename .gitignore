@@ -29,6 +29,7 @@ pnpm-debug.log*
 *.bak
 .backups/
 .local-data/
+.launch-assets/
 .env
 .env.local
 .env.*.local

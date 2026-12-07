@@ -188,6 +188,8 @@ export function queryAppElements(doc = document) {
     projectPathInput: doc.getElementById('projectPathInput'),
     applyGlobalPathBtn: doc.getElementById('applyGlobalPathBtn'),
     applyProjectPathBtn: doc.getElementById('applyProjectPathBtn'),
+    openGlobalFolderBtn: doc.getElementById('openGlobalFolderBtn'),
+    openProjectFolderBtn: doc.getElementById('openProjectFolderBtn'),
     resetPathsBtn: doc.getElementById('resetPathsBtn'),
     groupBySelect: doc.getElementById('groupBySelect'),
     browseProjectSelect: doc.getElementById('browseProjectSelect'),
