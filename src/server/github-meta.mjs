@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isPathInside, normalizeComparePath, pathsEqual } from './environment.mjs';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const IGNORED_GH_OWNERS = new Set([
@@ -135,8 +136,9 @@ async function collectRepoSearchDirs(itemDir, { itemId = '', agentsReposDir = ''
   const addDir = (d) => {
     if (!d) return;
     const resolved = path.resolve(d);
-    if (!seen.has(resolved)) {
-      seen.add(resolved);
+    const key = normalizeComparePath(resolved);
+    if (key && !seen.has(key)) {
+      seen.add(key);
       dirs.push(resolved);
     }
   };
@@ -153,15 +155,15 @@ async function collectRepoSearchDirs(itemDir, { itemId = '', agentsReposDir = ''
   if (skillsLstat?.isSymbolicLink() && realSkills) {
     for (const up of [path.dirname(realSkills), path.dirname(path.dirname(realSkills))]) {
       const resolvedUp = path.resolve(up);
-      if (resolvedUp === parentContainer || (reposBase && resolvedUp === reposBase)) continue;
+      if (pathsEqual(resolvedUp, parentContainer) || (reposBase && pathsEqual(resolvedUp, reposBase))) continue;
       addDir(resolvedUp);
     }
   }
 
   if (reposBase) {
     for (const candidate of [realItem, realSkills && skillsLstat?.isSymbolicLink() ? path.dirname(realSkills) : null]) {
-      if (candidate && candidate.startsWith(reposBase + path.sep)) {
-        const rel = path.relative(reposBase, candidate).split(path.sep)[0];
+      if (candidate && isPathInside(candidate, reposBase)) {
+        const rel = path.relative(reposBase, candidate).split(/[\\/]/)[0];
         if (rel) addDir(path.join(reposBase, rel));
       }
     }

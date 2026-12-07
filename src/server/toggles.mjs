@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createBackup } from './backups.mjs';
 import { APP_ROOT } from './config.mjs';
+import { isPathInsideOrEqual, normalizeComparePath, pathsEqual } from './environment.mjs';
 import {
   inspectPluginIdeUiStatus,
   isProtectedSelfPlugin,
@@ -374,7 +375,7 @@ export async function movePluginScope({
 const isolationLocks = new Map();
 
 function withIsolationLock(isolationFile, fn) {
-  const key = path.resolve(isolationFile);
+  const key = normalizeComparePath(isolationFile);
   const prev = isolationLocks.get(key) || Promise.resolve();
   const next = prev.then(fn, fn);
   const settled = next
@@ -623,10 +624,16 @@ export async function setProjectOnlyIsolation({
       pausedGlobalSkills: [],
       isolatedProjects: [],
     });
-    const isolatedSet = new Set(Array.isArray(iso.isolatedProjects) ? iso.isolatedProjects.map((p) => path.resolve(p)) : []);
+    const isolatedMap = new Map();
+    for (const p of Array.isArray(iso.isolatedProjects) ? iso.isolatedProjects : []) {
+      const resolved = path.resolve(p);
+      const key = normalizeComparePath(resolved);
+      if (key && !isolatedMap.has(key)) isolatedMap.set(key, resolved);
+    }
+    const resolvedProjectKey = normalizeComparePath(resolvedProject);
 
     if (enabled) {
-      isolatedSet.add(resolvedProject);
+      isolatedMap.set(resolvedProjectKey, resolvedProject);
       if (iso.activeProjectDir) {
         const currentLocked = path.resolve(iso.activeProjectDir);
         const config = await readJsonSafe(configJsonPath, {});
@@ -659,8 +666,8 @@ export async function setProjectOnlyIsolation({
           activeProjectDir: resolvedProject,
           pausedPlugins: mergedPlugins,
           pausedGlobalSkills: mergedSkills,
-          lockedAt: currentLocked === resolvedProject && iso.lockedAt ? iso.lockedAt : new Date().toISOString(),
-          isolatedProjects: Array.from(isolatedSet),
+          lockedAt: pathsEqual(currentLocked, resolvedProject) && iso.lockedAt ? iso.lockedAt : new Date().toISOString(),
+          isolatedProjects: Array.from(isolatedMap.values()),
         };
         await writeJsonIfChanged(isolationFile, nextIso);
         return {
@@ -680,7 +687,7 @@ export async function setProjectOnlyIsolation({
         projectOnlyExemptions,
       });
       const { configWritten: _ignored, ...persistedSnap } = snap;
-      await writeJsonIfChanged(isolationFile, { ...persistedSnap, isolatedProjects: Array.from(isolatedSet) });
+      await writeJsonIfChanged(isolationFile, { ...persistedSnap, isolatedProjects: Array.from(isolatedMap.values()) });
       return {
         projectOnly: true,
         pausedPluginsCount: snap.pausedPlugins.length,
@@ -688,18 +695,18 @@ export async function setProjectOnlyIsolation({
       };
     }
 
-    isolatedSet.delete(resolvedProject);
+    isolatedMap.delete(resolvedProjectKey);
     let restored = { restoredPluginsCount: 0, restoredSkillsCount: 0, configWritten: false };
-    if (iso.activeProjectDir && path.resolve(iso.activeProjectDir) === resolvedProject) {
+    if (iso.activeProjectDir && pathsEqual(iso.activeProjectDir, resolvedProject)) {
       restored = await restoreGlobalSnapshot({ isoState: iso, configJsonPath, globalSkillsDir, backupDir });
       await writeJsonIfChanged(isolationFile, {
         activeProjectDir: null,
         pausedPlugins: [],
         pausedGlobalSkills: [],
-        isolatedProjects: Array.from(isolatedSet),
+        isolatedProjects: Array.from(isolatedMap.values()),
       });
     } else {
-      await writeJsonIfChanged(isolationFile, { ...iso, isolatedProjects: Array.from(isolatedSet) });
+      await writeJsonIfChanged(isolationFile, { ...iso, isolatedProjects: Array.from(isolatedMap.values()) });
     }
     return {
       projectOnly: false,
@@ -749,9 +756,13 @@ export async function syncProjectIsolationOnSwitch({
       pausedGlobalSkills: [],
       isolatedProjects: [],
     };
-    const isolatedSet = new Set(
-      Array.isArray(baseIso.isolatedProjects) ? baseIso.isolatedProjects.map((p) => path.resolve(p)) : []
-    );
+    const isolatedMap = new Map();
+    for (const p of Array.isArray(baseIso.isolatedProjects) ? baseIso.isolatedProjects : []) {
+      const resolved = path.resolve(p);
+      const key = normalizeComparePath(resolved);
+      if (key && !isolatedMap.has(key)) isolatedMap.set(key, resolved);
+    }
+    const resolvedNextKey = normalizeComparePath(resolvedNext);
     const currentLocked = baseIso.activeProjectDir ? path.resolve(baseIso.activeProjectDir) : null;
     let nextState = {
       activeProjectDir: currentLocked,
@@ -768,11 +779,11 @@ export async function syncProjectIsolationOnSwitch({
 
     // Case 1: Already locked and target project is also isolated -> atomic transfer with zero restore-then-pause churn
     if (currentLocked && nextIsIsolated) {
-      if (!isolatedSet.has(resolvedNext)) {
-        isolatedSet.add(resolvedNext);
+      if (!isolatedMap.has(resolvedNextKey)) {
+        isolatedMap.set(resolvedNextKey, resolvedNext);
         dirty = true;
       }
-      if (currentLocked !== resolvedNext) {
+      if (!pathsEqual(currentLocked, resolvedNext)) {
         nextState.activeProjectDir = resolvedNext;
         dirty = true;
       }
@@ -819,12 +830,12 @@ export async function syncProjectIsolationOnSwitch({
       pausedPluginsCount = 0;
       pausedSkillsCount = 0;
       dirty = true;
-      if (isolatedSet.delete(resolvedNext)) {
+      if (isolatedMap.delete(resolvedNextKey)) {
         dirty = true;
       }
     } else if (!currentLocked && nextIsIsolated) {
       // Case 3: Entering an isolated project from an unlocked state -> single pause
-      isolatedSet.add(resolvedNext);
+      isolatedMap.set(resolvedNextKey, resolvedNext);
       const snap = await applyGlobalPause({
         projectDir: resolvedNext,
         configJsonPath,
@@ -845,7 +856,7 @@ export async function syncProjectIsolationOnSwitch({
       pausedPluginsCount = snap.pausedPlugins.length;
       pausedSkillsCount = snap.pausedGlobalSkills.length;
       dirty = true;
-    } else if (isolatedSet.delete(resolvedNext)) {
+    } else if (isolatedMap.delete(resolvedNextKey)) {
       // Case 4: Unlocked -> non-isolated project; prune stale isolatedProjects entry if any
       dirty = true;
     }
@@ -854,7 +865,7 @@ export async function syncProjectIsolationOnSwitch({
     if (dirty) {
       const isoWriteRes = await writeJsonIfChanged(isolationFile, {
         ...nextState,
-        isolatedProjects: Array.from(isolatedSet),
+        isolatedProjects: Array.from(isolatedMap.values()),
       });
       isoWritten = isoWriteRes.written;
     }
@@ -893,16 +904,21 @@ export async function reconcilePluginExemptionInActiveIsolation({
       const resolvedProjectDir = path.resolve(projectDir);
       const skillsCfg = await readJsonSafe(path.join(resolvedProjectDir, '.agents', 'skills.json'), {});
       if (skillsCfg?.projectOnly === true) {
+        const isolatedMap = new Map();
+        for (const p of Array.isArray(iso?.isolatedProjects) ? iso.isolatedProjects : []) {
+          const resolved = path.resolve(p);
+          const key = normalizeComparePath(resolved);
+          if (key && !isolatedMap.has(key)) isolatedMap.set(key, resolved);
+        }
+        const resolvedKey = normalizeComparePath(resolvedProjectDir);
+        if (resolvedKey && !isolatedMap.has(resolvedKey)) {
+          isolatedMap.set(resolvedKey, resolvedProjectDir);
+        }
         iso = {
           activeProjectDir: resolvedProjectDir,
           pausedPlugins: Array.isArray(iso?.pausedPlugins) ? iso.pausedPlugins : [],
           pausedGlobalSkills: Array.isArray(iso?.pausedGlobalSkills) ? iso.pausedGlobalSkills : [],
-          isolatedProjects: Array.from(
-            new Set([
-              ...(Array.isArray(iso?.isolatedProjects) ? iso.isolatedProjects.map((p) => path.resolve(p)) : []),
-              resolvedProjectDir,
-            ])
-          ),
+          isolatedProjects: Array.from(isolatedMap.values()),
         };
       }
     }
@@ -958,8 +974,9 @@ export async function reconcilePluginExemptionInActiveIsolation({
 
 async function copyDirDereferencedSafe(srcDir, destDir, visitedRealDirs = new Set()) {
   const realDir = await fs.realpath(srcDir).catch(() => path.resolve(srcDir));
-  if (visitedRealDirs.has(realDir)) return;
-  visitedRealDirs.add(realDir);
+  const visitKey = normalizeComparePath(realDir);
+  if (visitedRealDirs.has(visitKey)) return;
+  visitedRealDirs.add(visitKey);
   await fs.mkdir(destDir, { recursive: true });
 
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
@@ -984,7 +1001,7 @@ async function copyDirDereferencedSafe(srcDir, destDir, visitedRealDirs = new Se
       await fs.copyFile(srcEntry, destEntry);
     }
   }
-  visitedRealDirs.delete(realDir);
+  visitedRealDirs.delete(visitKey);
 }
 
 /**
@@ -1006,7 +1023,7 @@ export async function copyItemToProject({ sourcePath, kind = 'skill', itemId, ac
       : path.join(path.resolve(activeProjectDir), '.agents', 'skills');
   const destDir = path.join(targetBase, itemId);
 
-  if (destDir === realSource || destDir.startsWith(realSource + path.sep)) {
+  if (isPathInsideOrEqual(destDir, realSource)) {
     throw new Error('Cannot copy a folder into itself.');
   }
 

@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { resolveManagerPaths } from '../server/config.mjs';
-import { detectEnvironment, normalizeUserPath } from '../server/environment.mjs';
+import { detectEnvironment, isDirectEntrypoint, normalizeUserPath } from '../server/environment.mjs';
 import { scanEnvironment } from '../server/scanner.mjs';
 import {
   togglePluginEnabled,
@@ -550,7 +549,7 @@ export async function runCli(argv = [], io = {}) {
   }
 }
 
-const isMain = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+const isMain = isDirectEntrypoint(process.argv[1], import.meta.url);
 if (isMain) {
   process.exitCode = await runCli(process.argv.slice(2));
 }

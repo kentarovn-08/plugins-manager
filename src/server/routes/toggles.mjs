@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isPathInside, pathsEqual } from '../environment.mjs';
 import { ts } from '../i18n-server.mjs';
 import { addMcpServer, toggleMcpServer, toggleMcpTool } from '../mcp-manager.mjs';
 import { discoverProjects } from '../scanner.mjs';
@@ -260,8 +261,8 @@ export async function handleToggleRoutes(req, res, url, paths, ctx) {
     const resolvedFile = resolveUserPath(body.filePath, envInfo);
     if (
       !resolvedFile ||
-      !resolvedFile.endsWith('.md') ||
-      !resolvedFile.startsWith(expectedAgentsBase + path.sep) ||
+      !resolvedFile.toLowerCase().endsWith('.md') ||
+      !isPathInside(resolvedFile, expectedAgentsBase) ||
       !(await isInsideRealManagedRoots(resolvedFile, paths, trustedProjectDir, { envInfo }))
     ) {
       return sendJson(res, 400, {
@@ -310,7 +311,7 @@ export async function handleToggleRoutes(req, res, url, paths, ctx) {
 
   if (req.method === 'POST' && url.pathname === '/api/project/isolation') {
     const body = await readJsonBody(req, undefined, lang);
-    const projectDir = path.resolve(body.projectDir || paths.defaultProjectDir);
+    const projectDir = (body.projectDir ? resolveUserPath(body.projectDir, envInfo) : '') || path.resolve(paths.defaultProjectDir);
     const [protectedSelf, prefs] = await Promise.all([
       resolveProtectedSelfIds({
         appRoot: paths.appRoot,
@@ -380,16 +381,17 @@ export async function handleToggleRoutes(req, res, url, paths, ctx) {
 
   if (req.method === 'POST' && url.pathname === '/api/copy-to-project') {
     const body = await readJsonBody(req, undefined, lang);
-    const projectDir = path.resolve(body.projectDir || paths.defaultProjectDir);
+    const projectDir = (body.projectDir ? resolveUserPath(body.projectDir, envInfo) : '') || path.resolve(paths.defaultProjectDir);
     const projects = await discoverProjects({
       projectsRegistryDir: paths.projectsRegistryDir,
       customProjectsFile: paths.customProjectsFile,
       fallbackProjectDir: paths.defaultProjectDir,
     });
-    if (!projects.some((p) => path.resolve(p.path) === projectDir)) {
+    const matchedProject = projects.find((p) => pathsEqual(p.path, projectDir));
+    if (!matchedProject) {
       return sendJson(res, 400, { error: ts(lang, 'server.errors.chooseFromList') });
     }
-    if (!isCopyableManagedSource(body.sourcePath, paths, projectDir, projects)) {
+    if (!isCopyableManagedSource(body.sourcePath, paths, matchedProject.path, projects)) {
       return sendJson(res, 400, {
         error: ts(lang, 'server.errors.copyOutside'),
       });
@@ -398,7 +400,7 @@ export async function handleToggleRoutes(req, res, url, paths, ctx) {
       sourcePath: body.sourcePath,
       kind: body.kind === 'plugin' ? 'plugin' : 'skill',
       itemId: body.itemId,
-      activeProjectDir: projectDir,
+      activeProjectDir: matchedProject.path,
     });
     broadcastChange();
     return sendJson(res, 200, { ok: true, ...result });
@@ -406,7 +408,7 @@ export async function handleToggleRoutes(req, res, url, paths, ctx) {
 
   if (req.method === 'POST' && url.pathname === '/api/move/skill') {
     const body = await readJsonBody(req, undefined, lang);
-    const projectDir = path.resolve(body.projectDir || paths.defaultProjectDir);
+    const projectDir = (body.projectDir ? resolveUserPath(body.projectDir, envInfo) : '') || path.resolve(paths.defaultProjectDir);
     const globalDir = paths.globalSkillsDir;
     const projSkillsDir = path.join(projectDir, '.agents', 'skills');
     const fromDir = body.fromScope === 'global' ? globalDir : projSkillsDir;
@@ -423,13 +425,14 @@ export async function handleToggleRoutes(req, res, url, paths, ctx) {
 
   if (req.method === 'POST' && url.pathname === '/api/move/plugin') {
     const body = await readJsonBody(req, undefined, lang);
-    const projectDir = path.resolve(body.projectDir || paths.defaultProjectDir);
+    const projectDir = (body.projectDir ? resolveUserPath(body.projectDir, envInfo) : '') || path.resolve(paths.defaultProjectDir);
     const projects = await discoverProjects({
       projectsRegistryDir: paths.projectsRegistryDir,
       customProjectsFile: paths.customProjectsFile,
       fallbackProjectDir: paths.defaultProjectDir,
     });
-    if (!projects.some((p) => path.resolve(p.path) === projectDir)) {
+    const matchedProject = projects.find((p) => pathsEqual(p.path, projectDir));
+    if (!matchedProject) {
       return sendJson(res, 400, { error: ts(lang, 'server.errors.chooseFromList') });
     }
     const result = await movePluginScope({
@@ -437,7 +440,7 @@ export async function handleToggleRoutes(req, res, url, paths, ctx) {
       toScope: body.toScope,
       pluginId: body.pluginId,
       pluginsDir: paths.pluginsDir,
-      projectDir,
+      projectDir: matchedProject.path,
       configJsonPath: paths.configJsonPath,
       backupDir: paths.backupDir,
       enabled: body.enabled !== false,

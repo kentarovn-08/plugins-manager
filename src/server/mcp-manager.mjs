@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createBackup } from './backups.mjs';
+import { normalizeComparePath } from './environment.mjs';
 
 const VALID_SERVER_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const RESERVED_SERVER_IDS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -15,7 +16,7 @@ function hasNonEmptyField(value) {
 }
 
 function withConfigLock(configPath, fn) {
-  const key = path.resolve(configPath);
+  const key = normalizeComparePath(configPath);
   const prev = configLocks.get(key) || Promise.resolve();
   const next = prev.then(fn, fn);
   const settled = next

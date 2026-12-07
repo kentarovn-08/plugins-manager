@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { parseWorkspaceUriToPath } from './workspace-detect.mjs';
+import { normalizeComparePath } from './environment.mjs';
 import { ts } from './i18n-server.mjs';
 
 let DatabaseSync = null;
@@ -542,9 +543,11 @@ function resolveSamePathSet(targetPath) {
   const set = new Set();
   if (!targetPath) return set;
   const resolved = path.resolve(targetPath);
-  set.add(resolved);
+  const norm = normalizeComparePath(resolved);
+  if (norm) set.add(norm);
   try {
-    set.add(realpathSync(resolved));
+    const realNorm = normalizeComparePath(realpathSync(resolved));
+    if (realNorm) set.add(realNorm);
   } catch {
     // Ignore missing path on disk
   }
@@ -604,9 +607,11 @@ export function listMainSessions({ geminiDir = '', projectDir = '', limit = 10 }
       const wsPaths = parseWorkspaceUrisColumn(row.workspace_uris);
       if (targetPaths) {
         const matchesProject = wsPaths.some((p) => {
-          if (targetPaths.has(p)) return true;
+          const norm = normalizeComparePath(p);
+          if (norm && targetPaths.has(norm)) return true;
           try {
-            return targetPaths.has(realpathSync(p));
+            const realNorm = normalizeComparePath(realpathSync(p));
+            return Boolean(realNorm && targetPaths.has(realNorm));
           } catch {
             return false;
           }

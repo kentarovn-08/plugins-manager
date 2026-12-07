@@ -29,12 +29,28 @@ export function updateViewSubtitle(isAdvanced) {
   }
 }
 
+export function samePathUi(a, b) {
+  const norm = (p) => {
+    const s = String(p ?? '').trim();
+    if (!s) return '';
+    if (/^[A-Za-z]:(?:[\\/]|$)/.test(s)) {
+      const slashes = s.replace(/\//g, '\\');
+      const trimmed = slashes.length > 3 ? slashes.replace(/\\+$/, '') : slashes;
+      return trimmed.toLowerCase();
+    }
+    return s.length > 1 ? s.replace(/\/+$/, '') : s;
+  };
+  const na = norm(a);
+  const nb = norm(b);
+  return Boolean(na && nb && na === nb);
+}
+
 export function updateProjectAutoHint() {
   if (!els.projectAutoHint) return;
   const isAuto = Boolean(
     state.detectedWorkspacePath &&
       state.selectedProjectDir &&
-      state.detectedWorkspacePath === state.selectedProjectDir
+      samePathUi(state.detectedWorkspacePath, state.selectedProjectDir)
   );
   els.projectAutoHint.classList.toggle('hidden', !isAuto);
 }
@@ -91,7 +107,7 @@ export function renderShellChrome({
 
   const browseSel = document.getElementById('browseProjectSelect') || els.browseProjectSelect;
   const browseBtn = document.getElementById('browseProjectLoadBtn') || els.browseProjectLoadBtn;
-  const otherProjects = projects.filter((p) => p.path !== activePaths.activeProjectDir && p.exists);
+  const otherProjects = projects.filter((p) => !samePathUi(p.path, activePaths.activeProjectDir) && p.exists);
   if (browseSel && browseBtn) {
     if (otherProjects.length === 0) {
       browseSel.innerHTML = `<option value="">${escapeHtml(tr('install.noOtherProjects', 'No other projects added yet'))}</option>`;
@@ -102,7 +118,7 @@ export function renderShellChrome({
       browseSel.innerHTML = otherProjects
         .map(
           (p) =>
-            `<option value="${escapeHtml(p.path)}" ${p.path === prevBrowse ? 'selected' : ''}>${escapeHtml(p.name)}</option>`
+            `<option value="${escapeHtml(p.path)}" ${samePathUi(p.path, prevBrowse) ? 'selected' : ''}>${escapeHtml(p.name)}</option>`
         )
         .join('');
       browseSel.disabled = false;
@@ -130,7 +146,7 @@ export function renderShellChrome({
       .map(
         (p) =>
           `<option value="${escapeHtml(p.path)}" ${
-            p.path === activePaths.activeProjectDir ? 'selected' : ''
+            samePathUi(p.path, activePaths.activeProjectDir) ? 'selected' : ''
           }>${escapeHtml(p.name)}${p.exists ? '' : escapeHtml(movedSuffix)}</option>`
       )
       .join('') + `<option value="__add__">${escapeHtml(addFolderOption)}</option>`;

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { isPathInside } from './environment.mjs';
 import { parseFrontmatter } from './yaml-lite.mjs';
 
 function slugify(input) {
@@ -155,7 +156,7 @@ export async function installUploadedFiles({ targetSkillsDir, targetPluginsDir =
   await fs.mkdir(destDir, { recursive: true });
   for (const entry of normalized) {
     const outPath = path.resolve(destDir, entry.path);
-    if (!outPath.startsWith(destDir + path.sep)) {
+    if (!isPathInside(outPath, destDir)) {
       throw new Error('Unsafe file path detected.');
     }
     await fs.mkdir(path.dirname(outPath), { recursive: true });

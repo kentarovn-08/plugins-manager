@@ -139,6 +139,19 @@
             </div>
           </div>
         </details>
+        <details id="serverPortDrawer" class="paths-drawer settings-divider">
+          <summary data-i18n="settings.serverPortSummary">Server / Port</summary>
+          <div class="paths-list">
+            <div id="serverPortStatus" class="helper-text"></div>
+            <div id="serverPortFallbackNote" class="warning-box compact-notice hidden"></div>
+            <div class="drawer-row">
+              <input id="fixedPortInput" class="text-input compact-input" type="number" min="1024" max="65535" step="1" placeholder="4318" aria-label="Fixed server port" data-i18n-placeholder="settings.fixedPortPlaceholder" data-i18n-aria="settings.fixedPortAria" />
+              <button id="saveFixedPortBtn" class="secondary-btn mini-btn" type="button" data-i18n="settings.savePort">Save Port</button>
+              <button id="resetFixedPortBtn" class="secondary-btn mini-btn" type="button" data-i18n="settings.resetPort">Default (4318)</button>
+            </div>
+            <p class="helper-text" data-i18n="settings.fixedPortHint">Optional fixed port (1024–65535) for bookmarking the web UI. Antigravity Sidecar, --port, and PORT take priority; restart the server after changing.</p>
+          </div>
+        </details>
         <div id="settingsIgnoredHost" class="settings-ignored-host settings-divider"></div>
         <div id="settingsEstimatorNote" class="settings-estimator-box">
           <strong data-i18n="settings.tokenCalibTitle">Token Estimator Calibration</strong>

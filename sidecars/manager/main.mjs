@@ -1,19 +1,7 @@
-import { realpathSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isDirectEntrypoint } from '../../src/server/environment.mjs';
 import { createAppServer } from '../../src/server/index.mjs';
 
-const isDirectRun = (() => {
-  if (!process.argv[1]) return false;
-  const resolveReal = (p) => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return path.resolve(p);
-    }
-  };
-  return resolveReal(process.argv[1]) === resolveReal(fileURLToPath(import.meta.url));
-})();
+const isDirectRun = isDirectEntrypoint(process.argv[1], import.meta.url);
 
 if (isDirectRun) {
   let srv = null;
@@ -31,8 +19,13 @@ if (isDirectRun) {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  srv = createAppServer();
+  srv = createAppServer({ argv: process.argv.slice(2) });
   const port = await srv.start();
-  const mode = process.env.ANTIGRAVITY_SIDECAR_WEB_PORT ? 'sidecar' : 'local-preview';
+  if (srv.portInfo?.fellBack) {
+    console.warn(
+      `[plugins-manager] Port ${srv.portInfo.fellBackFromPort} was already in use; fell back to free port ${port}.`
+    );
+  }
+  const mode = srv.portInfo?.isSidecar ? 'sidecar' : 'local-preview';
   console.log(`[plugins-manager] listening on http://127.0.0.1:${port} (mode: ${mode})`);
 }

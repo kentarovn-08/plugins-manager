@@ -82,6 +82,9 @@ export function startFolderWatcher(dirs, onChange) {
   for (const dir of dirs) {
     try {
       const w = watch(dir, { persistent: false }, trigger);
+      w.on('error', () => {
+        // Ignore transient Windows/OS watcher errors (EPERM/ENOENT) so sidecar stays alive
+      });
       watchers.push(w);
     } catch {
       // Directory may not exist yet

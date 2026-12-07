@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isPathInsideOrEqual, normalizeComparePath } from './environment.mjs';
 import { ts } from './i18n-server.mjs';
 import { discoverProjects } from './scanner.mjs';
 import {
@@ -21,13 +22,17 @@ export async function collectAllowedOpenFolderRoots(paths, rawProjectDir, envInf
     fallbackProjectDir: paths.defaultProjectDir,
   });
 
-  const projectDirs = Array.from(
-    new Set([
-      paths.defaultProjectDir ? path.resolve(paths.defaultProjectDir) : '',
-      trustedProjectDir || '',
-      ...discoveredProjects.map((p) => (p?.path ? path.resolve(p.path) : '')),
-    ].filter(Boolean))
-  );
+  const projectDirMap = new Map();
+  const addProjectDir = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    const key = normalizeComparePath(resolved);
+    if (key && !projectDirMap.has(key)) projectDirMap.set(key, resolved);
+  };
+  addProjectDir(paths.defaultProjectDir);
+  addProjectDir(trustedProjectDir);
+  for (const p of discoveredProjects) addProjectDir(p?.path);
+  const projectDirs = Array.from(projectDirMap.values());
 
   const candidateBases = [
     paths.geminiDir ? path.resolve(paths.geminiDir) : '',
@@ -47,14 +52,17 @@ export async function collectAllowedOpenFolderRoots(paths, rawProjectDir, envInf
     );
   }
 
-  const realRoots = await Promise.all(
-    candidateBases.map((base) => fs.realpath(base).catch(() => path.resolve(base)))
-  );
-  return Array.from(new Set(realRoots.filter(Boolean)));
+  const realRootMap = new Map();
+  for (const base of candidateBases) {
+    const real = await fs.realpath(base).catch(() => path.resolve(base));
+    const key = normalizeComparePath(real);
+    if (key && !realRootMap.has(key)) realRootMap.set(key, real);
+  }
+  return Array.from(realRootMap.values());
 }
 
-function isInsideAnyRoot(targetPath, roots) {
-  return roots.some((root) => targetPath === root || targetPath.startsWith(root + path.sep));
+export function isInsideAnyRoot(targetPath, roots) {
+  return roots.some((root) => isPathInsideOrEqual(targetPath, root));
 }
 
 async function resolveFallbackTarget({ scope, type, projectDir, paths, envInfo }) {
@@ -130,12 +138,12 @@ export async function resolveOpenFolderTarget({
   return { ok: true, dirPath };
 }
 
-function spawnDetached(command, args) {
-  const child = execFile(command, args, { detached: true, stdio: 'ignore' });
-  child.on('error', () => {
+function spawnDetached(command, args, spawnImpl = execFile) {
+  const child = spawnImpl(command, args, { detached: true, stdio: 'ignore' });
+  child?.on?.('error', () => {
     // Prevent unhandled 'error' events if the OS launcher exits or is unavailable
   });
-  child.unref();
+  child?.unref?.();
 }
 
 /**
@@ -143,34 +151,41 @@ function spawnDetached(command, args) {
  */
 export async function launchFileManager(
   dirPath,
-  { platform = process.platform, env = process.env, lang = 'en', openFolderImpl } = {}
+  {
+    platform = process.platform,
+    env = process.env,
+    lang = 'en',
+    openFolderImpl,
+    spawnImpl = execFile,
+    execFileSyncImpl = execFileSync,
+  } = {}
 ) {
   if (typeof openFolderImpl === 'function') {
     await openFolderImpl(dirPath);
     return { ok: true, openedPath: dirPath };
   }
 
-  if (platform === 'linux' && env?.WSL_DISTRO_NAME) {
+  if (platform === 'linux' && (env?.WSL_DISTRO_NAME || env?.WSL_INTEROP)) {
     let winPath = '';
     try {
-      winPath = execFileSync('wslpath', ['-w', dirPath], { encoding: 'utf8', timeout: 3000 }).trim();
+      winPath = execFileSyncImpl('wslpath', ['-w', dirPath], { encoding: 'utf8', timeout: 3000 }).trim();
     } catch {
       return { ok: false, status: 500, error: ts(lang, 'server.errors.openFolderFailed') };
     }
     if (!winPath) {
       return { ok: false, status: 500, error: ts(lang, 'server.errors.openFolderFailed') };
     }
-    spawnDetached('explorer.exe', [winPath]);
+    spawnDetached('explorer.exe', [winPath], spawnImpl);
     return { ok: true, openedPath: dirPath };
   }
 
   if (platform === 'win32') {
-    spawnDetached('explorer.exe', [dirPath]);
+    spawnDetached('explorer.exe', [dirPath], spawnImpl);
     return { ok: true, openedPath: dirPath };
   }
 
   if (platform === 'darwin') {
-    spawnDetached('open', [dirPath]);
+    spawnDetached('open', [dirPath], spawnImpl);
     return { ok: true, openedPath: dirPath };
   }
 
@@ -178,7 +193,7 @@ export async function launchFileManager(
     if (!env?.DISPLAY && !env?.WAYLAND_DISPLAY) {
       return { ok: false, status: 400, error: ts(lang, 'server.errors.openFolderHeadless') };
     }
-    spawnDetached('xdg-open', [dirPath]);
+    spawnDetached('xdg-open', [dirPath], spawnImpl);
     return { ok: true, openedPath: dirPath };
   }
 

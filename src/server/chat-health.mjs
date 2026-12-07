@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { decodeConversationDb, listMainSessions } from './antigravity-sessions.mjs';
+import { pathsEqual } from './environment.mjs';
 import { ts } from './i18n-server.mjs';
 
 export const CHAT_HANDOFF_PROMPT =
@@ -306,7 +307,7 @@ export async function probeLocalChatHealth({ geminiDir = '', projectDir = '', se
     try {
       const raw = JSON.parse(await fs.readFile(filePath, 'utf8'));
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-      if (resolvedProject && raw.projectPath && path.resolve(raw.projectPath) !== resolvedProject) {
+      if (resolvedProject && raw.projectPath && !pathsEqual(raw.projectPath, resolvedProject)) {
         continue;
       }
       const contextPercent = Number(raw.contextPercent);

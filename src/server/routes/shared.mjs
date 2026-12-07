@@ -1,8 +1,38 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { describePathMismatch, normalizeUserPath } from '../environment.mjs';
+import {
+  describePathMismatch,
+  isPathInside,
+  isPathInsideOrEqual,
+  isWindowsStylePath,
+  normalizeComparePath,
+  normalizeUserPath,
+  pathsEqual,
+} from '../environment.mjs';
 import { resolveRequestLang, ts } from '../i18n-server.mjs';
 import { discoverProjects } from '../scanner.mjs';
+
+function resolvePathForPlatform(targetPath) {
+  const s = String(targetPath ?? '').trim();
+  return isWindowsStylePath(s) ? path.win32.resolve(s) : path.resolve(s);
+}
+
+function joinPathForPlatform(basePath, ...segments) {
+  return isWindowsStylePath(basePath) ? path.win32.join(basePath, ...segments) : path.join(basePath, ...segments);
+}
+
+export function getPathMapEntry(record, targetPath, fallback = undefined) {
+  if (!record || typeof record !== 'object') return fallback;
+  if (Object.prototype.hasOwnProperty.call(record, targetPath)) {
+    return record[targetPath];
+  }
+  const needle = normalizeComparePath(targetPath);
+  if (!needle) return fallback;
+  for (const [k, v] of Object.entries(record)) {
+    if (normalizeComparePath(k) === needle) return v;
+  }
+  return fallback;
+}
 
 export async function getRequestLang(ctx, req, url) {
   if (ctx?.lang) return ctx.lang;
@@ -52,41 +82,50 @@ export async function readJsonBody(req, maxBytes = 25 * 1024 * 1024, lang = 'en'
 }
 
 export function buildManagedContentBases(paths, projectDirs = []) {
-  const bases = [path.resolve(paths.pluginsDir), path.resolve(paths.globalSkillsDir)];
+  const byKey = new Map();
+  const addBase = (dirPath) => {
+    if (!dirPath) return;
+    const resolved = resolvePathForPlatform(dirPath);
+    const key = normalizeComparePath(resolved);
+    if (key && !byKey.has(key)) byKey.set(key, resolved);
+  };
+  addBase(paths.pluginsDir);
+  addBase(paths.globalSkillsDir);
   for (const dir of projectDirs) {
     if (!dir) continue;
-    const resolved = path.resolve(dir);
-    bases.push(path.join(resolved, '.agents', 'plugins'), path.join(resolved, '.agents', 'skills'));
+    const resolved = resolvePathForPlatform(dir);
+    addBase(joinPathForPlatform(resolved, '.agents', 'plugins'));
+    addBase(joinPathForPlatform(resolved, '.agents', 'skills'));
   }
-  return Array.from(new Set(bases));
+  return Array.from(byKey.values());
 }
 
 export function isAllowedManagedPath(targetPath, paths, activeProjectDir) {
-  const resolved = path.resolve(targetPath);
-  return buildManagedContentBases(paths, [activeProjectDir]).some((base) =>
-    resolved.startsWith(base + path.sep)
-  );
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
+  const resolved = resolvePathForPlatform(targetPath);
+  return buildManagedContentBases(paths, [activeProjectDir]).some((base) => isPathInside(resolved, base));
 }
 
 export function resolveUserPath(rawPath, envInfo) {
   const normalized = normalizeUserPath(rawPath, envInfo);
   if (!normalized) return '';
-  if (envInfo?.kind === 'windows-local') {
+  if (envInfo?.kind === 'windows-local' || isWindowsStylePath(normalized)) {
     return path.win32.resolve(normalized);
   }
   return path.resolve(normalized);
 }
 
 export async function resolveTrustedProjectDir(paths, rawProjectDir, envInfo) {
-  if (!rawProjectDir || !String(rawProjectDir).trim()) return path.resolve(paths.defaultProjectDir);
+  if (!rawProjectDir || !String(rawProjectDir).trim()) return resolvePathForPlatform(paths.defaultProjectDir);
   const resolved = resolveUserPath(rawProjectDir, envInfo);
-  if (resolved === path.resolve(paths.defaultProjectDir)) return resolved;
+  if (pathsEqual(resolved, paths.defaultProjectDir)) return resolvePathForPlatform(paths.defaultProjectDir);
   const projects = await discoverProjects({
     projectsRegistryDir: paths.projectsRegistryDir,
     customProjectsFile: paths.customProjectsFile,
     fallbackProjectDir: paths.defaultProjectDir,
   });
-  return projects.some((p) => path.resolve(p.path) === resolved) ? resolved : null;
+  const matched = projects.find((p) => pathsEqual(p.path, resolved));
+  return matched ? matched.path : null;
 }
 
 export async function collectRealSubdirRoots(baseDir) {
@@ -118,7 +157,7 @@ export async function resolvePathAllowingMissing(targetPath) {
 
   const missingParts = [path.basename(resolved)];
   let cursor = path.dirname(resolved);
-  while (cursor && cursor !== path.dirname(cursor)) {
+  while (cursor) {
     const lstat = await fs.lstat(cursor).catch(() => null);
     if (lstat) {
       if (lstat.isSymbolicLink()) {
@@ -132,8 +171,10 @@ export async function resolvePathAllowingMissing(targetPath) {
       const realCursor = await fs.realpath(cursor).catch(() => null);
       return realCursor ? path.join(realCursor, ...missingParts.reverse()) : null;
     }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
     missingParts.push(path.basename(cursor));
-    cursor = path.dirname(cursor);
+    cursor = parent;
   }
   return null;
 }
@@ -149,20 +190,23 @@ export async function isInsideRealManagedRoots(
   if (!trustedProjectDir) return false;
 
   const candidateBases = [
-    path.resolve(paths.geminiDir),
-    path.resolve(paths.agentsReposDir),
+    resolvePathForPlatform(paths.geminiDir),
+    resolvePathForPlatform(paths.agentsReposDir),
     trustedProjectDir,
     ...(await collectRealSubdirRoots(paths.pluginsDir)),
     ...(await collectRealSubdirRoots(paths.globalSkillsDir)),
-    ...(await collectRealSubdirRoots(path.join(trustedProjectDir, '.agents', 'plugins'))),
-    ...(await collectRealSubdirRoots(path.join(trustedProjectDir, '.agents', 'skills'))),
+    ...(await collectRealSubdirRoots(joinPathForPlatform(trustedProjectDir, '.agents', 'plugins'))),
+    ...(await collectRealSubdirRoots(joinPathForPlatform(trustedProjectDir, '.agents', 'skills'))),
   ];
 
-  const realRoots = Array.from(
-    new Set(
-      (await Promise.all(candidateBases.map((b) => fs.realpath(b).catch(() => b)))).filter(Boolean)
-    )
-  );
+  const realRootMap = new Map();
+  for (const base of candidateBases) {
+    if (!base) continue;
+    const real = await fs.realpath(base).catch(() => base);
+    const key = normalizeComparePath(real);
+    if (key && !realRootMap.has(key)) realRootMap.set(key, real);
+  }
+  const realRoots = Array.from(realRootMap.values());
 
   const resolvedTarget = resolveUserPath(targetPath, envInfo);
   const realTarget = allowNonexistentFile
@@ -170,17 +214,18 @@ export async function isInsideRealManagedRoots(
     : await fs.realpath(resolvedTarget).catch(() => null);
   if (!realTarget) return false;
 
-  return realRoots.some((root) => realTarget === root || realTarget.startsWith(root + path.sep));
+  return realRoots.some((root) => isPathInsideOrEqual(realTarget, root));
 }
 
 export function isCopyableManagedSource(targetPath, paths, activeProjectDir, extraProjects = []) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
-  const resolved = path.resolve(targetPath);
+  const resolved = resolvePathForPlatform(targetPath);
   const bases = buildManagedContentBases(paths, [activeProjectDir, ...extraProjects.map((p) => p.path)]);
-  if (!bases.some((base) => resolved.startsWith(base + path.sep))) return false;
-  const segments = resolved.split(path.sep);
+  if (!bases.some((base) => isPathInside(resolved, base))) return false;
+  const segments = resolved.split(/[\\/]/);
   if (segments.some((seg) => seg === '.git' || seg === '.env' || seg.startsWith('.env.'))) return false;
-  return path.basename(resolved) !== '_disabled';
+  const baseName = isWindowsStylePath(resolved) ? path.win32.basename(resolved) : path.basename(resolved);
+  return baseName !== '_disabled';
 }
 
 export async function saveCustomProject(customProjectsFile, folderPath, customName, envInfo, { lang = 'en' } = {}) {
@@ -215,10 +260,11 @@ export async function saveCustomProject(customProjectsFile, folderPath, customNa
     // First custom project
   }
 
-  if (!existing.some((item) => path.resolve(item.path) === resolved)) {
+  if (!existing.some((item) => pathsEqual(item.path, resolved))) {
+    const displayName = (isWindowsStylePath(resolved) ? path.win32.basename(resolved) : path.basename(resolved)) || resolved;
     existing.push({
       path: resolved,
-      name: customName?.trim() || path.basename(resolved),
+      name: customName?.trim() || displayName,
       addedAt: new Date().toISOString(),
     });
     await fs.mkdir(path.dirname(customProjectsFile), { recursive: true });

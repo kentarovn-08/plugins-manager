@@ -36,6 +36,26 @@ const VALID_UI_MODES = new Set(['simple', 'advanced']);
 const VALID_THEMES = new Set(['system', 'light', 'dark']);
 const VALID_PROJECT_TYPES = new Set(['coding', 'career', 'marketing', 'ops', 'general']);
 
+export const DEFAULT_SERVER_PORT = 4318;
+export const MIN_CONFIGURABLE_PORT = 1024;
+export const MAX_CONFIGURABLE_PORT = 65535;
+
+/**
+ * Validates an optional user-configured fixed server port (1024..65535 or null for default).
+ * Returns null for blank/empty, integer for valid, or undefined for invalid input.
+ */
+export function parseFixedPortPreference(raw) {
+  if (raw === null || raw === undefined) return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  if (!/^\d+$/.test(text)) return undefined;
+  const num = Number(text);
+  if (!Number.isInteger(num) || num < MIN_CONFIGURABLE_PORT || num > MAX_CONFIGURABLE_PORT) {
+    return undefined;
+  }
+  return num;
+}
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -65,6 +85,7 @@ export class PreferencesStore {
       pathOverrides: {},
       projectOnlyExemptions: {},
       projectTypeByProject: {},
+      fixedPort: null,
     };
     try {
       const raw = JSON.parse(await fs.readFile(this.filePath, 'utf8'));
@@ -80,6 +101,7 @@ export class PreferencesStore {
           if (typeof v === 'string' && VALID_PROJECT_TYPES.has(v)) cleanProjectTypes[k] = v;
         }
       }
+      const parsedPort = parseFixedPortPreference(raw.fixedPort);
       return {
         tooltipsEnabled: typeof raw.tooltipsEnabled === 'boolean' ? raw.tooltipsEnabled : true,
         uiMode: VALID_UI_MODES.has(raw.uiMode) ? raw.uiMode : 'simple',
@@ -96,6 +118,7 @@ export class PreferencesStore {
         pathOverrides: isPlainObject(raw.pathOverrides) ? raw.pathOverrides : {},
         projectOnlyExemptions: cleanExemptions,
         projectTypeByProject: cleanProjectTypes,
+        fixedPort: parsedPort === undefined ? null : parsedPort,
       };
     } catch {
       return defaults;
@@ -136,6 +159,17 @@ export class PreferencesStore {
       if (typeof v === 'string' && VALID_PROJECT_TYPES.has(v)) cleanProjectTypes[k] = v;
     }
 
+    let nextFixedPort = current.fixedPort ?? null;
+    if (Object.prototype.hasOwnProperty.call(patch, 'fixedPort')) {
+      const parsedPort = parseFixedPortPreference(patch.fixedPort);
+      if (parsedPort === undefined) {
+        throw new Error(
+          `Invalid fixed port. Choose a number between ${MIN_CONFIGURABLE_PORT} and ${MAX_CONFIGURABLE_PORT}, or leave blank for default ${DEFAULT_SERVER_PORT}.`
+        );
+      }
+      nextFixedPort = parsedPort;
+    }
+
     const next = {
       tooltipsEnabled: typeof patch.tooltipsEnabled === 'boolean' ? patch.tooltipsEnabled : current.tooltipsEnabled,
       uiMode: VALID_UI_MODES.has(patch.uiMode) ? patch.uiMode : current.uiMode,
@@ -162,6 +196,7 @@ export class PreferencesStore {
       pathOverrides: cleanOverrides,
       projectOnlyExemptions: cleanExemptions,
       projectTypeByProject: cleanProjectTypes,
+      fixedPort: nextFixedPort,
     };
     await fs.mkdir(path.dirname(this.filePath), { recursive: true });
     await fs.writeFile(this.filePath, JSON.stringify(next, null, 2), 'utf8');

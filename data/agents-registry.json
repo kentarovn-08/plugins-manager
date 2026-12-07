@@ -26,14 +26,15 @@
     },
     {
       "id": "codex",
-      "name": "Codex",
+      "name": "Codex (Desktop & CLI)",
       "globalSkillsDir": "~/.codex/skills",
       "projectSkillsDir": ".codex/skills",
       "detectDirs": [
         "~/.codex",
+        "~/.agents/skills",
         ".codex"
       ],
-      "formatNotes": "Reads SKILL.md skill directories from ~/.codex/skills/ or project .codex/skills/."
+      "formatNotes": "Auto-detected across ~/.codex, ~/.agents/skills, Linux XDG (~/.config/codex, ~/.local/share/codex), macOS ~/Library/Application Support/Codex, Windows AppData, or project .codex/skills/."
     },
     {
       "id": "gemini-cli",
@@ -100,9 +101,11 @@
       "projectSkillsDir": ".openclaw/skills",
       "detectDirs": [
         "~/.openclaw",
+        "~/.config/openclaw",
+        "~/.local/share/openclaw",
         ".openclaw"
       ],
-      "formatNotes": "Reads SKILL.md directories from ~/.openclaw/skills/ or project .openclaw/skills/."
+      "formatNotes": "Auto-detected across ~/.openclaw, Linux XDG (~/.config/openclaw, ~/.local/share/openclaw), macOS ~/Library/Application Support/OpenClaw, Windows AppData, or project .openclaw/skills/."
     },
     {
       "id": "hermes-agent",

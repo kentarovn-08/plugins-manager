@@ -9,6 +9,7 @@ import {
   readHostWorkspaceUris,
   renderShellChrome,
   renderStartupError,
+  samePathUi,
   updateProjectAutoHint,
   wireProjectSwitcherControls,
 } from './core/workspace.js';
@@ -240,7 +241,7 @@ async function syncCurrentWorkspace({ silent = true, force = false, urisOverride
         state.detectedWorkspaceSource = ws.source || null;
         if (force) state.userPinnedProject = false;
         const canAutoSwitch = force || (initialLoad && !state.userPinnedProject);
-        const shouldSwitch = canAutoSwitch && ws.path !== state.selectedProjectDir;
+        const shouldSwitch = canAutoSwitch && !samePathUi(ws.path, state.selectedProjectDir);
         if (shouldSwitch) {
           await switchActiveProject(ws.path, { userSelected: false });
           if (!silent) showToast(tr('toast.syncedProject', 'Synced to project: {name}', { name: ws.name }));

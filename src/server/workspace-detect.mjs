@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { APP_ROOT } from './config.mjs';
-import { detectEnvironment, normalizeUserPath } from './environment.mjs';
+import { detectEnvironment, isPathInsideOrEqual, normalizeUserPath, pathsEqual } from './environment.mjs';
 
 let DatabaseSync;
 try {
@@ -50,6 +50,7 @@ export function parseWorkspaceUriToPath(uri, envInfo = detectEnvironment()) {
   }
   const normalized = normalizeUserPath(candidate, envInfo);
   if (!normalized) return '';
+  if (/^[A-Za-z]:\\$/.test(normalized)) return normalized;
   return normalized.length > 1 ? normalized.replace(/[\\/]+$/, '') : normalized;
 }
 
@@ -87,13 +88,13 @@ async function isSelfOrSystemRoot(dirPath, appRoot) {
   const resolved = path.resolve(dirPath);
   const rootPath = path.parse(resolved).root;
   const homeDir = path.resolve(os.homedir());
-  if (resolved === rootPath || resolved === homeDir) return true;
+  if (pathsEqual(resolved, rootPath) || pathsEqual(resolved, homeDir)) return true;
 
   const realDir = await fs.realpath(resolved).catch(() => resolved);
   const resolvedApp = path.resolve(appRoot || APP_ROOT);
   const realApp = await fs.realpath(resolvedApp).catch(() => resolvedApp);
   const sidecarsDir = path.join(realApp, 'sidecars');
-  if (realDir === realApp || realDir === sidecarsDir || realDir.startsWith(sidecarsDir + path.sep)) {
+  if (pathsEqual(realDir, realApp) || isPathInsideOrEqual(realDir, sidecarsDir)) {
     return true;
   }
   return false;

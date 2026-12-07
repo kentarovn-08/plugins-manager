@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
+import { normalizeComparePath } from './environment.mjs';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -198,7 +198,7 @@ export class QuickInstallPreviewStore {
     return {
       input: String(input || '').trim(),
       targetScope: targetScope === 'project' ? 'project' : 'global',
-      projectDir: path.resolve(String(projectDir || '')),
+      projectDir: normalizeComparePath(String(projectDir || '')),
     };
   }
 

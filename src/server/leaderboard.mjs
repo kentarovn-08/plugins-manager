@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { isPathInside } from './environment.mjs';
 import { parseGithubUrl } from './github-meta.mjs';
 import { extractZipEntries, sanitizeArchivePath, stripCommonRootPrefix } from './installer.mjs';
 import { moveDirSafe } from './toggles.mjs';
@@ -613,7 +614,7 @@ export async function installRegistryRepo({
         const cleanRel = sanitizeArchivePath(entry.path);
         if (!cleanRel) continue;
         const outPath = path.resolve(destDir, cleanRel);
-        if (!outPath.startsWith(destDir + path.sep)) {
+        if (!isPathInside(outPath, destDir)) {
           throw new Error('Archive contains an unsafe file path.');
         }
         await fs.mkdir(path.dirname(outPath), { recursive: true });

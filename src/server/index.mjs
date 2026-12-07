@@ -1,15 +1,24 @@
 import http from 'node:http';
-import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { resolveManagerPaths, resolveRecommendedDefaults } from './config.mjs';
-import { detectEnvironment } from './environment.mjs';
+import {
+  detectEnvironment,
+  isDirectEntrypoint,
+  isPathInside,
+  isPathInsideOrEqual,
+  resolveOsBaseDirs,
+} from './environment.mjs';
 import { GithubMetaService, LinkedReposStore } from './github-meta.mjs';
 import { normalizeLang, ts } from './i18n-server.mjs';
 import { LeaderboardService } from './leaderboard.mjs';
-import { JsonCollectionStore, PreferencesStore } from './preferences.mjs';
+import {
+  DEFAULT_SERVER_PORT,
+  JsonCollectionStore,
+  PreferencesStore,
+  parseFixedPortPreference,
+} from './preferences.mjs';
 import { handleHealthSessionRoutes } from './routes/health-sessions.mjs';
 import { handleInstallUpdateRoutes } from './routes/install-updates.mjs';
 import { handleRulesSetupRoutes } from './routes/rules-setup.mjs';
@@ -42,12 +51,94 @@ function sendAsset(res, contentType, content) {
   res.end(content);
 }
 
+export { DEFAULT_SERVER_PORT };
+
+/**
+ * Parses a TCP port string/number (1..65535, or 0 when allowZero is true).
+ */
+export function parsePortNumber(raw, { allowZero = false } = {}) {
+  if (raw === null || raw === undefined) return null;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) return null;
+  const num = Number(text);
+  if (!Number.isInteger(num)) return null;
+  if (allowZero && num === 0) return 0;
+  return num >= 1 && num <= 65535 ? num : null;
+}
+
+/**
+ * Reads `--port <num>` or `--port=<num>` from CLI arguments.
+ */
+export function parseCliPort(argv = []) {
+  const list = Array.isArray(argv) ? argv : [];
+  for (let i = 0; i < list.length; i += 1) {
+    const token = String(list[i] ?? '');
+    if (token === '--') break;
+    if (token.startsWith('--port=')) {
+      const parsed = parsePortNumber(token.slice('--port='.length), { allowZero: true });
+      if (parsed !== null) return parsed;
+    } else if (token === '--port' && i + 1 < list.length) {
+      const parsed = parsePortNumber(list[i + 1], { allowZero: true });
+      if (parsed !== null) return parsed;
+      i += 1;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the server listening port using priority:
+ * options.port > CLI --port > ANTIGRAVITY_SIDECAR_WEB_PORT > PORT > saved fixedPort > default 4318.
+ */
+export function resolveServerPort({
+  optionsPort,
+  argv = [],
+  env = process.env,
+  savedFixedPort = null,
+  defaultPort = DEFAULT_SERVER_PORT,
+} = {}) {
+  const isSidecar = Boolean(env?.ANTIGRAVITY_SIDECAR_WEB_PORT);
+  if (optionsPort !== undefined && optionsPort !== null) {
+    const parsed = parsePortNumber(optionsPort, { allowZero: true });
+    if (parsed !== null) {
+      return { port: parsed, source: 'option', isSidecar };
+    }
+  }
+  const cliPort = parseCliPort(argv);
+  if (cliPort !== null) {
+    return { port: cliPort, source: 'cli', isSidecar };
+  }
+  const sidecarEnvPort = parsePortNumber(env?.ANTIGRAVITY_SIDECAR_WEB_PORT);
+  if (sidecarEnvPort !== null) {
+    return { port: sidecarEnvPort, source: 'sidecar-env', isSidecar: true };
+  }
+  const envPort = parsePortNumber(env?.PORT);
+  if (envPort !== null) {
+    return { port: envPort, source: 'env', isSidecar };
+  }
+  const cfgPort = parseFixedPortPreference(savedFixedPort);
+  if (typeof cfgPort === 'number') {
+    return { port: cfgPort, source: 'config', isSidecar };
+  }
+  return { port: defaultPort, source: 'default', isSidecar };
+}
+
 async function readPreloadScript(env = process.env, homeDir = os.homedir()) {
+  const osDirs = resolveOsBaseDirs({ env, homeDir });
   const candidates = [
     env?.ANTIGRAVITY_APP_DATA_DIR
       ? path.join(env.ANTIGRAVITY_APP_DATA_DIR, 'lib', 'node_modules', 'sidecar_sdk', 'preload.js')
       : '',
-    path.join(homeDir, '.gemini', 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js'),
+    path.join(osDirs.geminiDir, 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js'),
+    osDirs.xdgDataHome
+      ? path.join(osDirs.xdgDataHome, 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js')
+      : '',
+    osDirs.xdgConfigHome
+      ? path.join(osDirs.xdgConfigHome, 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js')
+      : '',
+    osDirs.appSupportDir
+      ? path.join(osDirs.appSupportDir, 'Antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js')
+      : '',
   ].filter(Boolean);
   for (const candidate of candidates) {
     try {
@@ -64,15 +155,25 @@ async function readPreloadScript(env = process.env, homeDir = os.homedir()) {
  * Creates the local Side Panel HTTP server.
  */
 export function createAppServer(options = {}) {
-  const envInfo = options.environment || detectEnvironment();
+  const runtimeEnv = options.env || process.env;
+  const runtimeArgv = Array.isArray(options.argv)
+    ? options.argv
+    : options.port !== undefined
+      ? []
+      : process.argv.slice(2);
+  const envInfo = options.environment || detectEnvironment({ env: runtimeEnv });
   const runtimeHomeDir = options.homeDir || os.homedir();
-  const basePaths = resolveManagerPaths(options);
-  const recommendedDefaults = resolveRecommendedDefaults();
+  const basePaths = resolveManagerPaths({ ...options, env: runtimeEnv, homeDir: runtimeHomeDir });
+  const recommendedDefaults = resolveRecommendedDefaults({ env: runtimeEnv, homeDir: runtimeHomeDir });
   const host = assertLoopbackHost(options.host || '127.0.0.1');
   const quickInstallPreviewStore = new QuickInstallPreviewStore();
-  const requestedPort = options.port ?? Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || 4318);
-  const isSidecar = Boolean(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT);
-  const sidecarUiToken = String(options.sidecarUiToken ?? process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN ?? '').trim();
+  const initialPortSpec = resolveServerPort({
+    optionsPort: options.port,
+    argv: runtimeArgv,
+    env: runtimeEnv,
+    savedFixedPort: null,
+  });
+  const sidecarUiToken = String(options.sidecarUiToken ?? runtimeEnv.ANTIGRAVITY_SIDECAR_UI_TOKEN ?? '').trim();
   const watcherTracker = new WatcherTracker(basePaths.seenStateFile);
   const pinsStore = new JsonCollectionStore(basePaths.pinsFile);
   const learnedStore = new JsonCollectionStore(basePaths.learnedFile);
@@ -88,7 +189,16 @@ export function createAppServer(options = {}) {
   let sseHeartbeatTimer = null;
   let stopWatcher = () => {};
   let server = null;
-  let boundPort = requestedPort;
+  let boundPort = initialPortSpec.port;
+  let portState = {
+    port: boundPort,
+    requestedPort: initialPortSpec.port,
+    portSource: initialPortSpec.source,
+    fellBack: false,
+    fellBackFromPort: null,
+    defaultPort: DEFAULT_SERVER_PORT,
+    isSidecar: initialPortSpec.isSidecar,
+  };
 
   const removeSseClient = (client) => {
     sseClients.delete(client);
@@ -169,7 +279,11 @@ export function createAppServer(options = {}) {
   };
 
   const routeCtx = {
-    options, envInfo, runtimeHomeDir, recommendedDefaults, isSidecar,
+    options, envInfo, runtimeHomeDir, recommendedDefaults,
+    get isSidecar() {
+      return portState.isSidecar;
+    },
+    getPortInfo: () => ({ ...portState }),
     quickInstallPreviewStore, watcherTracker, pinsStore, learnedStore, prefsStore,
     githubService, leaderboardService, linkedReposStore, tagsStore, presetsStore,
     getChangeSeq: () => changeSeq,
@@ -204,7 +318,7 @@ export function createAppServer(options = {}) {
       if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method || '')) {
         const originCheck = validateMutatingRequestOrigin(req, boundPort, { sidecarToken: sidecarUiToken });
         if (!originCheck.ok) {
-          if (isSidecar) {
+          if (portState.isSidecar) {
             console.error(`[sidecar-http] 403 ${req.method} ${url.pathname}: ${originCheck.error}`);
           }
           return sendJson(res, originCheck.status || 403, { error: originCheck.error });
@@ -247,7 +361,7 @@ export function createAppServer(options = {}) {
       }
 
       if (req.method === 'GET' && url.pathname === '/preload.js') {
-        const preloadContent = await readPreloadScript(process.env, runtimeHomeDir);
+        const preloadContent = await readPreloadScript(runtimeEnv, runtimeHomeDir);
         return sendAsset(res, 'application/javascript; charset=utf-8', preloadContent);
       }
 
@@ -261,7 +375,7 @@ export function createAppServer(options = {}) {
         if (!match) return sendJson(res, 403, { error: 'Forbidden' });
         const localesRoot = path.resolve(paths.localesDir);
         const localePath = path.resolve(localesRoot, `${match[1].toLowerCase()}.json`);
-        if (!localePath.startsWith(localesRoot + path.sep)) return sendJson(res, 403, { error: 'Forbidden' });
+        if (!isPathInside(localePath, localesRoot)) return sendJson(res, 403, { error: 'Forbidden' });
         try {
           return sendAsset(res, 'application/json; charset=utf-8', await fs.readFile(localePath));
         } catch {
@@ -284,7 +398,7 @@ export function createAppServer(options = {}) {
         const rel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
         const webRoot = path.resolve(paths.webDir);
         const filePath = path.resolve(webRoot, rel);
-        if (!filePath.startsWith(webRoot + path.sep) && filePath !== path.join(webRoot, 'index.html')) {
+        if (!isPathInsideOrEqual(filePath, webRoot)) {
           res.writeHead(403);
           return res.end('Forbidden');
         }
@@ -305,33 +419,93 @@ export function createAppServer(options = {}) {
     }
   };
 
+  const listenOnPort = (targetPort) =>
+    new Promise((resolve, reject) => {
+      const candidate = http.createServer(requestHandler);
+      const onError = (err) => {
+        candidate.removeListener('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        candidate.removeListener('error', onError);
+        const addr = candidate.address();
+        const actualPort = typeof addr === 'object' && addr ? addr.port : targetPort;
+        resolve({ httpServer: candidate, port: actualPort });
+      };
+      candidate.once('error', onError);
+      candidate.once('listening', onListening);
+      candidate.listen(targetPort, host);
+    });
+
+  const initWatchers = async () => {
+    try {
+      const startupPaths = await getRuntimePaths();
+      const baseline = await scanEnvironment({
+        ...options,
+        geminiDir: startupPaths.geminiDir,
+        dataDir: startupPaths.dataDir,
+        defaultProjectDir: startupPaths.defaultProjectDir,
+        projectDir: startupPaths.defaultProjectDir,
+      });
+      await watcherTracker.init(collectWatchKeys(baseline));
+    } catch {
+      // Baseline watcher init best-effort
+    }
+    await restartFolderWatcher().catch(() => {});
+  };
+
   return {
     get port() {
       return boundPort;
     },
-    start() {
-      return new Promise((resolve, reject) => {
-        server = http.createServer(requestHandler);
-        server.on('error', reject);
-        server.listen(requestedPort, host, async () => {
-          boundPort = server.address().port;
-          try {
-            const startupPaths = await getRuntimePaths();
-            const baseline = await scanEnvironment({
-              ...options,
-              geminiDir: startupPaths.geminiDir,
-              dataDir: startupPaths.dataDir,
-              defaultProjectDir: startupPaths.defaultProjectDir,
-              projectDir: startupPaths.defaultProjectDir,
-            });
-            await watcherTracker.init(collectWatchKeys(baseline));
-          } catch {
-            // Baseline watcher init best-effort
-          }
-          await restartFolderWatcher();
-          resolve(boundPort);
-        });
+    get portInfo() {
+      return { ...portState };
+    },
+    async start() {
+      const prefs = await prefsStore.get().catch(() => ({}));
+      const resolved = resolveServerPort({
+        optionsPort: options.port,
+        argv: runtimeArgv,
+        env: runtimeEnv,
+        savedFixedPort: prefs?.fixedPort ?? null,
       });
+      let fellBack = false;
+      let fellBackFromPort = null;
+      let started;
+      try {
+        started = await listenOnPort(resolved.port);
+      } catch (err) {
+        const canFallback =
+          err?.code === 'EADDRINUSE' &&
+          resolved.port !== 0 &&
+          !resolved.isSidecar &&
+          options.allowPortFallback !== false;
+        if (!canFallback) {
+          throw err;
+        }
+        fellBack = true;
+        fellBackFromPort = resolved.port;
+        started = await listenOnPort(0);
+      }
+      server = started.httpServer;
+      boundPort = started.port;
+      portState = {
+        port: boundPort,
+        requestedPort: resolved.port,
+        portSource: resolved.source,
+        fellBack,
+        fellBackFromPort,
+        defaultPort: DEFAULT_SERVER_PORT,
+        isSidecar: resolved.isSidecar,
+      };
+
+      if (resolved.isSidecar) {
+        // Announce sidecar HTTP readiness immediately; warm up watchers asynchronously.
+        void initWatchers();
+      } else {
+        await initWatchers();
+      }
+      return boundPort;
     },
     stop() {
       stopWatcher();
@@ -346,19 +520,14 @@ export function createAppServer(options = {}) {
   };
 }
 
-const isMain = (() => {
-  if (!process.argv[1]) return false;
-  const resolveReal = (p) => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return path.resolve(p);
-    }
-  };
-  return resolveReal(process.argv[1]) === resolveReal(fileURLToPath(import.meta.url));
-})();
+const isMain = isDirectEntrypoint(process.argv[1], import.meta.url);
 if (isMain) {
-  const srv = createAppServer();
+  const srv = createAppServer({ argv: process.argv.slice(2) });
   const port = await srv.start();
+  if (srv.portInfo.fellBack) {
+    console.warn(
+      `[plugins-manager] Port ${srv.portInfo.fellBackFromPort} was already in use; fell back to free port ${port}.`
+    );
+  }
   console.log(`Antigravity Visual Manager running at http://127.0.0.1:${port}`);
 }

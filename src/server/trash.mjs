@@ -1,14 +1,11 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { resolveOsBaseDirs } from './environment.mjs';
+import { launchFileManager } from './open-folder.mjs';
 import { moveDirSafe } from './toggles.mjs';
 
-const execFileAsync = promisify(execFile);
-
-export function getDefaultTrashDir() {
-  return path.join(os.homedir(), '.local', 'share', 'Trash');
+export function getDefaultTrashDir(opts = {}) {
+  return resolveOsBaseDirs(opts).trashDir;
 }
 
 function encodeTrashInfo({ originalPath, deletedAt, label, kind }) {
@@ -119,15 +116,14 @@ export async function restoreFromTrash({ trashDir = getDefaultTrashDir(), trashI
 }
 
 /**
- * Opens the WSL Trash folder in Windows 11 File Explorer so the user can empty it manually.
+ * Opens the local Trash files directory in the host OS file manager (Windows, macOS, WSL, or Linux).
  */
-export async function openTrashInExplorer(trashDir = getDefaultTrashDir()) {
+export async function openTrashInExplorer(trashDir = getDefaultTrashDir(), opts = {}) {
   const filesDir = path.join(trashDir, 'files');
   await fs.mkdir(filesDir, { recursive: true });
-  const { stdout } = await execFileAsync('wslpath', ['-w', filesDir], { timeout: 3000 });
-  const winPath = stdout.trim();
-  await execFileAsync('explorer.exe', [winPath], { timeout: 3000 }).catch(() => {
-    // explorer.exe often exits with code 1 even when the window opens successfully
-  });
-  return { winPath };
+  const launched = await launchFileManager(filesDir, opts);
+  if (!launched.ok) {
+    throw new Error(launched.error || 'Could not open Trash folder in file manager.');
+  }
+  return { openedPath: launched.openedPath || filesDir };
 }

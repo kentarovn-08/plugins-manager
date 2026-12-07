@@ -192,6 +192,38 @@ export function renderSettingsControlCenter({ onReload } = {}) {
       });
     }
   }
+
+  const serverPort = state.scan?.serverPort || null;
+  const savedFixedPort = state.scan?.preferences?.fixedPort ?? serverPort?.fixedPort ?? null;
+  if (els.serverPortStatus) {
+    if (serverPort?.port) {
+      els.serverPortStatus.textContent = serverPort.isSidecar
+        ? tr('settings.serverPortSidecar', 'Running on port {port} (managed by Antigravity Sidecar)', {
+            port: serverPort.port,
+          })
+        : tr('settings.serverPortRunning', 'Running on {url}', {
+            url: `http://127.0.0.1:${serverPort.port}`,
+          });
+    } else {
+      els.serverPortStatus.textContent = '';
+    }
+  }
+  if (els.serverPortFallbackNote) {
+    if (serverPort?.fellBack && serverPort?.fellBackFromPort && serverPort?.port) {
+      els.serverPortFallbackNote.textContent = tr(
+        'settings.serverPortFallback',
+        'Port {requested} was already in use, so the server automatically switched to free port {actual}.',
+        { requested: serverPort.fellBackFromPort, actual: serverPort.port }
+      );
+      els.serverPortFallbackNote.classList.remove('hidden');
+    } else {
+      els.serverPortFallbackNote.textContent = '';
+      els.serverPortFallbackNote.classList.add('hidden');
+    }
+  }
+  if (els.fixedPortInput && typeof document !== 'undefined' && document.activeElement !== els.fixedPortInput) {
+    els.fixedPortInput.value = savedFixedPort ? String(savedFixedPort) : '';
+  }
 }
 
 export function openSettingsModal() {
@@ -429,6 +461,57 @@ export function wireSettingsModal({
         await onReload?.('');
       }
       showToast(tr('toast.resetDirs', 'Reset directories back to recommended defaults.'));
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  els.saveFixedPortBtn?.addEventListener('click', async () => {
+    const rawVal = els.fixedPortInput?.value.trim() || '';
+    let nextPort = null;
+    if (rawVal) {
+      if (!/^\d+$/.test(rawVal)) {
+        showToast(
+          tr(
+            'server.errors.invalidFixedPort',
+            'Please enter a valid port number between 1024 and 65535 (or leave blank for default 4318).'
+          )
+        );
+        return;
+      }
+      const num = Number(rawVal);
+      if (!Number.isInteger(num) || num < 1024 || num > 65535) {
+        showToast(
+          tr(
+            'server.errors.invalidFixedPort',
+            'Please enter a valid port number between 1024 and 65535 (or leave blank for default 4318).'
+          )
+        );
+        return;
+      }
+      nextPort = num;
+    }
+    try {
+      const out = await postJson('./api/preferences', { fixedPort: nextPort });
+      if (state.scan) state.scan.preferences = out.preferences;
+      renderSettingsControlCenter({ onReload });
+      showToast(
+        nextPort
+          ? tr('toast.fixedPortSaved', 'Saved fixed port {port}. Restart the server to use it.', { port: nextPort })
+          : tr('toast.fixedPortReset', 'Reset to default port 4318. Restart the server to apply.')
+      );
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  els.resetFixedPortBtn?.addEventListener('click', async () => {
+    try {
+      const out = await postJson('./api/preferences', { fixedPort: null });
+      if (state.scan) state.scan.preferences = out.preferences;
+      if (els.fixedPortInput) els.fixedPortInput.value = '';
+      renderSettingsControlCenter({ onReload });
+      showToast(tr('toast.fixedPortReset', 'Reset to default port 4318. Restart the server to apply.'));
     } catch (err) {
       showToast(err.message);
     }

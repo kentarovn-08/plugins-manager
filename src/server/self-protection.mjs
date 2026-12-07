@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { APP_ROOT } from './config.mjs';
+import { pathsEqual } from './environment.mjs';
 
 export const PROTECTED_SELF_ERROR =
   'This manager plugin stays on automatically so the Side Panel does not unload itself. To remove it safely, open Settings → Uninstall.';
@@ -209,7 +210,7 @@ export async function resolveProtectedSelfIds({
         const candidate = path.join(pluginsDir, entry.name);
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
         const targetReal = await fs.realpath(candidate).catch(() => null);
-        if (targetReal && targetReal === realAppRoot) {
+        if (targetReal && pathsEqual(targetReal, realAppRoot)) {
           pluginIds.add(entry.name);
         }
       }

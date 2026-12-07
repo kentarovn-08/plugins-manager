@@ -8,6 +8,7 @@ import {
   recommendSkillsForProject,
 } from './analyzer.mjs';
 import { createBackup } from './backups.mjs';
+import { normalizeComparePath } from './environment.mjs';
 import { saveRuleDocument } from './rules-editor.mjs';
 import { ts, normalizeLang } from './i18n-server.mjs';
 
@@ -796,19 +797,24 @@ export async function detectOversizedDocs(projectDir, scanResult = null, { lang 
 
   const absSet = new Map();
   for (const rel of candidateRelPaths) {
-    absSet.set(path.resolve(projectDir, rel), rel);
+    const fullPath = path.resolve(projectDir, rel);
+    const key = normalizeComparePath(fullPath);
+    if (key && !absSet.has(key)) {
+      absSet.set(key, { fullPath, relPath: rel });
+    }
   }
   for (const r of scanResult?.projectRules || []) {
     if (r?.path) {
       const resolved = path.resolve(r.path);
-      if (!absSet.has(resolved)) {
-        absSet.set(resolved, path.relative(projectDir, resolved) || r.name);
+      const key = normalizeComparePath(resolved);
+      if (key && !absSet.has(key)) {
+        absSet.set(key, { fullPath: resolved, relPath: path.relative(projectDir, resolved) || r.name });
       }
     }
   }
 
   const flagged = [];
-  for (const [fullPath, relPath] of absSet.entries()) {
+  for (const { fullPath, relPath } of absSet.values()) {
     let raw;
     try {
       raw = await fs.readFile(fullPath, 'utf8');

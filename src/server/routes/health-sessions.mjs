@@ -3,10 +3,12 @@ import { detectCompanionMonitors, evaluateChatCheckIn, probeLocalChatHealth } fr
 import { resolveDuplicateGroup } from '../duplicates.mjs';
 import { ts } from '../i18n-server.mjs';
 import { buildSkillWalkthrough } from '../learning.mjs';
+import { parseFixedPortPreference } from '../preferences.mjs';
 import { applyPresetChanges, buildCrossAiSetupPrompt, parseAndPreviewPresetJson } from '../preset-apply.mjs';
 import { scanEnvironment } from '../scanner.mjs';
 import { applyPreset, buildPresetItemsFromScan } from '../tags-presets.mjs';
 import {
+  getPathMapEntry,
   getRequestLang,
   isInsideRealManagedRoots,
   readJsonBody,
@@ -97,9 +99,8 @@ export async function handleHealthSessionRoutes(req, res, url, paths, ctx) {
     }
     const shouldHide = body.hidden !== false;
     const prefs = await prefsStore.get();
-    const existing = Array.isArray(prefs.hiddenByProject?.[trustedProjectDir])
-      ? prefs.hiddenByProject[trustedProjectDir]
-      : [];
+    const existingRaw = getPathMapEntry(prefs.hiddenByProject, trustedProjectDir, []);
+    const existing = Array.isArray(existingRaw) ? existingRaw : [];
     const nextSet = new Set(existing);
     for (const k of keys) {
       if (shouldHide) nextSet.add(k);
@@ -272,6 +273,14 @@ export async function handleHealthSessionRoutes(req, res, url, paths, ctx) {
 
   if (req.method === 'POST' && url.pathname === '/api/preferences') {
     const body = await readJsonBody(req, undefined, lang);
+    if (Object.prototype.hasOwnProperty.call(body, 'fixedPort')) {
+      const parsedPort = parseFixedPortPreference(body.fixedPort);
+      if (parsedPort === undefined) {
+        return sendJson(res, 400, {
+          error: ts(lang, 'server.errors.invalidFixedPort'),
+        });
+      }
+    }
     const updated = await prefsStore.update(body);
     return sendJson(res, 200, { ok: true, preferences: updated });
   }

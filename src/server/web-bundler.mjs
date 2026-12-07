@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isPathInsideOrEqual } from './environment.mjs';
 
 const bundleCache = new Map();
 
@@ -16,7 +17,7 @@ function resolveImportId(fromRelId, specifier, webRoot) {
   const fromAbs = path.resolve(webRoot, fromRelId);
   const targetAbs = path.resolve(path.dirname(fromAbs), specifier);
   const resolvedRoot = path.resolve(webRoot);
-  if (targetAbs !== resolvedRoot && !targetAbs.startsWith(resolvedRoot + path.sep)) {
+  if (!isPathInsideOrEqual(targetAbs, resolvedRoot)) {
     throw new Error(`Import "${specifier}" in ${fromRelId} escapes web root.`);
   }
   return toPosixRel(resolvedRoot, targetAbs);
@@ -298,7 +299,7 @@ export async function buildWebBundle(webDir, { entry = 'app.js' } = {}) {
     const relId = queue.shift();
     if (visited.has(relId)) continue;
     const absPath = path.resolve(webRoot, relId);
-    if (absPath !== webRoot && !absPath.startsWith(webRoot + path.sep)) {
+    if (!isPathInsideOrEqual(absPath, webRoot)) {
       throw new Error(`Module path escapes web root: ${relId}`);
     }
     const [stat, source] = await Promise.all([fs.stat(absPath), fs.readFile(absPath, 'utf8')]);

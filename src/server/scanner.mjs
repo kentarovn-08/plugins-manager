@@ -5,16 +5,15 @@ import { fileURLToPath } from 'node:url';
 import { resolveManagerPaths } from './config.mjs';
 import { parseFrontmatter } from './yaml-lite.mjs';
 import { classifyCompatibility } from './analyzer.mjs';
-import { detectEnvironment } from './environment.mjs';
+import { detectEnvironment, isPathInsideOrEqual, normalizeComparePath, pathsEqual } from './environment.mjs';
 import { detectGithubRepo } from './github-meta.mjs';
 import { listFilesSafe, listSubdirs, readJsonSafe, scanMcpConfig } from './mcp-manager.mjs';
 import { ts } from './i18n-server.mjs';
 
 export function isSandboxPath(dirPath) {
   if (!dirPath) return false;
-  const resolved = path.resolve(dirPath);
   const tmpRoots = Array.from(new Set([path.resolve(os.tmpdir()), '/tmp']));
-  return tmpRoots.some((t) => resolved === t || resolved.startsWith(t + path.sep));
+  return tmpRoots.some((t) => isPathInsideOrEqual(dirPath, t));
 }
 
 const VALID_RULE_TRIGGERS = new Set(['always_on', 'model_decision', 'glob', 'manual']);
@@ -250,7 +249,11 @@ function uriToPath(folderUri) {
   if (typeof folderUri !== 'string' || !folderUri.trim()) return null;
   if (folderUri.startsWith('file://')) {
     try {
-      return fileURLToPath(folderUri);
+      const fsPath = fileURLToPath(folderUri);
+      if (/^[a-z]:[\\/]/.test(fsPath)) {
+        return fsPath.charAt(0).toUpperCase() + fsPath.slice(1);
+      }
+      return fsPath;
     } catch {
       return null;
     }
@@ -266,11 +269,18 @@ export async function discoverProjects({ projectsRegistryDir, customProjectsFile
 
   const registerProject = (projectPath, name, source, id = null) => {
     if (!projectPath) return;
-    const normalized = path.resolve(projectPath);
-    if (byPath.has(normalized)) return;
-    byPath.set(normalized, {
+    const raw = String(projectPath).trim();
+    const normalized = /^[A-Za-z]:(?:[\\/]|$)/.test(raw)
+      ? path.win32.resolve(raw).replace(/^[a-z]:/, (m) => m.toUpperCase())
+      : path.resolve(raw);
+    const compareKey = normalizeComparePath(normalized);
+    if (!compareKey || byPath.has(compareKey)) return;
+    const baseName = /^[A-Za-z]:(?:[\\/]|$)/.test(normalized)
+      ? path.win32.basename(normalized)
+      : path.basename(normalized);
+    byPath.set(compareKey, {
       id: id || normalized,
-      name: name || path.basename(normalized) || normalized,
+      name: name || baseName || normalized,
       path: normalized,
       source,
     });
@@ -353,7 +363,7 @@ async function readSkillFolder(
   ]);
 
   const { summarySource, autoInfo, slashCommands, readmePath } = await buildAutoFallbackSummary({
-    searchDirs: [skillDir, realPath !== skillDir ? realPath : null],
+    searchDirs: [skillDir, !pathsEqual(realPath, skillDir) ? realPath : null],
     rawMarkdown: raw,
     frontmatterText: `${manifestDesc}\n${parsed.frontmatter['argument-hint'] || ''}`,
     hasDescription: Boolean(manifestDesc),
@@ -494,8 +504,8 @@ async function readPluginFolder({
 
   const manifestDesc = manifest.description ? String(manifest.description).trim() : '';
   const extraSearchDirs = [
-    realPath !== pluginRoot ? realPath : null,
-    realSkillsDir !== skillsDir ? path.dirname(realSkillsDir) : null,
+    !pathsEqual(realPath, pluginRoot) ? realPath : null,
+    !pathsEqual(realSkillsDir, skillsDir) ? path.dirname(realSkillsDir) : null,
     agentsReposDir ? path.join(agentsReposDir, dirName) : null,
   ];
   const extraNotes = [];

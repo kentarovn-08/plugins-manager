@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   detectInstalledAgents,
@@ -7,7 +8,7 @@ import {
   saveCustomAgent,
   syncSkillToAgent,
 } from '../agents-registry.mjs';
-import { describePathMismatch } from '../environment.mjs';
+import { describePathMismatch, pathsEqual } from '../environment.mjs';
 import { ts } from '../i18n-server.mjs';
 import {
   applyPermissionPreset,
@@ -20,6 +21,7 @@ import { applyLeanStarterPack, applyProjectSetupTemplate, getProjectSetupStatus 
 import { readRuleDocument, saveRuleDocument } from '../rules-editor.mjs';
 import { discoverProjects } from '../scanner.mjs';
 import {
+  getPathMapEntry,
   getRequestLang,
   isCopyableManagedSource,
   isInsideRealManagedRoots,
@@ -30,8 +32,9 @@ import {
 } from './shared.mjs';
 
 export async function handleRulesSetupRoutes(req, res, url, paths, ctx) {
-  const { envInfo, runtimeHomeDir, prefsStore, broadcastChange, buildEnrichedScan } = ctx;
+  const { options, envInfo, runtimeHomeDir, prefsStore, broadcastChange, buildEnrichedScan } = ctx;
   const lang = await getRequestLang(ctx, req, url);
+  const agentEnv = options?.env || (pathsEqual(runtimeHomeDir, os.homedir()) ? process.env : {});
 
   if (req.method === 'GET' && url.pathname === '/api/agents') {
     const trustedProjectDir = await resolveTrustedProjectDir(
@@ -51,6 +54,7 @@ export async function handleRulesSetupRoutes(req, res, url, paths, ctx) {
       homeDir: runtimeHomeDir,
       projectDir: trustedProjectDir,
       envInfo,
+      env: agentEnv,
     });
     return sendJson(res, 200, { ok: true, ...detection });
   }
@@ -80,6 +84,7 @@ export async function handleRulesSetupRoutes(req, res, url, paths, ctx) {
       homeDir: runtimeHomeDir,
       projectDir: trustedProjectDir,
       envInfo,
+      env: agentEnv,
     });
     return sendJson(res, 200, { ok: true, agent: saved.agent, ...detection });
   }
@@ -109,6 +114,7 @@ export async function handleRulesSetupRoutes(req, res, url, paths, ctx) {
       homeDir: runtimeHomeDir,
       projectDir: trustedProjectDir,
       envInfo,
+      env: agentEnv,
     });
     return sendJson(res, 200, { ok: true, removedId: removed.removedId, ...detection });
   }
@@ -148,6 +154,7 @@ export async function handleRulesSetupRoutes(req, res, url, paths, ctx) {
       overwrite: body.overwrite === true,
       homeDir: runtimeHomeDir,
       envInfo,
+      env: agentEnv,
     });
     if (result.needsOverwriteConfirm) {
       return sendJson(res, 409, result);
@@ -304,7 +311,7 @@ export async function handleRulesSetupRoutes(req, res, url, paths, ctx) {
     const effectiveType =
       requestedType === 'auto'
         ? null
-        : requestedType || prefs.projectTypeByProject?.[trustedProjectDir] || null;
+        : requestedType || getPathMapEntry(prefs.projectTypeByProject, trustedProjectDir, null);
     return sendJson(
       res,
       200,
@@ -324,7 +331,7 @@ export async function handleRulesSetupRoutes(req, res, url, paths, ctx) {
       return sendJson(res, 400, { error: ts(lang, 'server.errors.chooseValidProject') });
     }
     const prefs = await prefsStore.get();
-    const projectType = body.projectType || prefs.projectTypeByProject?.[trustedProjectDir] || null;
+    const projectType = body.projectType || getPathMapEntry(prefs.projectTypeByProject, trustedProjectDir, null);
     const result = await applyLeanStarterPack({
       projectDir: trustedProjectDir,
       backupDir: paths.backupDir,
@@ -343,7 +350,7 @@ export async function handleRulesSetupRoutes(req, res, url, paths, ctx) {
       return sendJson(res, 400, { error: ts(lang, 'server.errors.chooseValidProject') });
     }
     const prefs = await prefsStore.get();
-    const projectType = body.projectType || prefs.projectTypeByProject?.[trustedProjectDir] || null;
+    const projectType = body.projectType || getPathMapEntry(prefs.projectTypeByProject, trustedProjectDir, null);
     const result = await applyProjectSetupTemplate({
       projectDir: trustedProjectDir,
       templateId: body.templateId,

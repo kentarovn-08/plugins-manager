@@ -1,7 +1,17 @@
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describePathMismatch, detectEnvironment, normalizeUserPath } from './environment.mjs';
+import {
+  describePathMismatch,
+  detectEnvironment,
+  isPathInside,
+  isPathInsideOrEqual,
+  isWindowsStylePath,
+  normalizeComparePath,
+  normalizeUserPath,
+  resolveOsBaseDirs,
+} from './environment.mjs';
 
 function slugify(value) {
   return String(value || '')
@@ -96,26 +106,156 @@ function normalizeAgentRecord(raw, { builtIn = true, custom = false } = {}) {
   };
 }
 
-function resolveCandidatePath(rawCandidate, { homeDir, projectDir, envInfo }) {
+function existsSilent(targetPath) {
+  if (!targetPath) return false;
+  try {
+    return existsSync(targetPath);
+  } catch {
+    return false;
+  }
+}
+
+function resolveCandidatePath(rawCandidate, { homeDir, projectDir, envInfo, env }) {
   const raw = String(rawCandidate || '').trim();
   if (!raw) return null;
 
   if (isAbsoluteOrHomePath(raw)) {
+    const osDirs = resolveOsBaseDirs({
+      platform: envInfo?.kind === 'windows-local' ? 'win32' : envInfo?.kind === 'macos' ? 'darwin' : 'linux',
+      env: env ?? {},
+      homeDir,
+    });
+    if (osDirs.platform === 'linux') {
+      if (raw.startsWith('~/.config/') && osDirs.xdgConfigHome) {
+        return path.posix.join(osDirs.xdgConfigHome, raw.slice('~/.config/'.length));
+      }
+      if (raw.startsWith('~/.local/share/') && osDirs.xdgDataHome) {
+        return path.posix.join(osDirs.xdgDataHome, raw.slice('~/.local/share/'.length));
+      }
+    }
     const normalized = normalizeUserPath(raw, envInfo, { homedir: homeDir });
     if (!normalized) return null;
-    return envInfo?.kind === 'windows-local'
+    return envInfo?.kind === 'windows-local' || isWindowsStylePath(normalized)
       ? path.win32.resolve(normalized)
       : path.resolve(normalized);
   }
 
   if (!projectDir) return null;
-  const resolvedProject = path.resolve(projectDir);
+  const resolvedProject = isWindowsStylePath(projectDir) ? path.win32.resolve(projectDir) : path.resolve(projectDir);
   if (hasParentTraversalSegment(raw)) return null;
-  const resolved = path.resolve(resolvedProject, raw);
-  if (resolved !== resolvedProject && !resolved.startsWith(resolvedProject + path.sep)) {
+  const resolved = isWindowsStylePath(resolvedProject)
+    ? path.win32.resolve(resolvedProject, raw)
+    : path.resolve(resolvedProject, raw);
+  if (!isPathInsideOrEqual(resolved, resolvedProject)) {
     return null;
   }
   return resolved;
+}
+
+/**
+ * Returns OS-aware candidate directories for zero-config auto-discovery (e.g. Codex Desktop & OpenClaw).
+ */
+export function getAutoDiscoveryCandidates(
+  agentId,
+  { homeDir = os.homedir(), env, envInfo = detectEnvironment() } = {}
+) {
+  const effectiveEnv = env ?? (homeDir === os.homedir() ? process.env : {});
+  const platform =
+    envInfo?.kind === 'windows-local' || isWindowsStylePath(homeDir)
+      ? 'win32'
+      : envInfo?.kind === 'macos'
+        ? 'darwin'
+        : 'linux';
+  const osDirs = resolveOsBaseDirs({ platform, env: effectiveEnv, homeDir });
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  const out = [];
+  const pushUnique = (p) => {
+    if (!p) return;
+    const trimmed = String(p).trim();
+    if (!trimmed) return;
+    if (!out.includes(trimmed)) out.push(trimmed);
+  };
+
+  if (agentId === 'codex') {
+    if (effectiveEnv?.CODEX_HOME) {
+      pushUnique(effectiveEnv.CODEX_HOME);
+      pushUnique(join(effectiveEnv.CODEX_HOME, 'skills'));
+    }
+    pushUnique(join(osDirs.homeDir, '.codex'));
+    pushUnique(join(osDirs.homeDir, '.codex', 'skills'));
+    pushUnique(join(osDirs.agentsDir, 'skills'));
+    pushUnique(osDirs.agentsDir);
+
+    if (platform === 'darwin') {
+      pushUnique(join(osDirs.appSupportDir, 'Codex'));
+      pushUnique(join(osDirs.appSupportDir, 'OpenAI Codex'));
+      pushUnique(join(osDirs.appSupportDir, 'com.openai.codex'));
+      pushUnique(join(osDirs.xdgConfigHome, 'codex'));
+    } else if (platform === 'win32') {
+      pushUnique(join(osDirs.appDataDir, 'Codex'));
+      pushUnique(join(osDirs.localAppDataDir, 'Codex'));
+      pushUnique(join(osDirs.appDataDir, 'OpenAI Codex'));
+      pushUnique(join(osDirs.localAppDataDir, 'OpenAI Codex'));
+    } else {
+      pushUnique(join(osDirs.xdgConfigHome, 'codex'));
+      pushUnique(join(osDirs.xdgDataHome, 'codex'));
+      pushUnique(join(osDirs.xdgConfigHome, 'Codex'));
+      pushUnique(join(osDirs.xdgDataHome, 'Codex'));
+    }
+  } else if (agentId === 'openclaw') {
+    for (const envKey of ['OPENCLAW_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_DIR']) {
+      if (effectiveEnv?.[envKey]) {
+        pushUnique(effectiveEnv[envKey]);
+        pushUnique(join(effectiveEnv[envKey], 'skills'));
+      }
+    }
+    pushUnique(join(osDirs.homeDir, '.openclaw'));
+    pushUnique(join(osDirs.homeDir, '.openclaw', 'skills'));
+
+    if (platform === 'darwin') {
+      pushUnique(join(osDirs.appSupportDir, 'OpenClaw'));
+      pushUnique(join(osDirs.appSupportDir, 'openclaw'));
+      pushUnique(join(osDirs.xdgConfigHome, 'openclaw'));
+      pushUnique(join(osDirs.xdgDataHome, 'openclaw'));
+    } else if (platform === 'win32') {
+      pushUnique(join(osDirs.appDataDir, 'OpenClaw'));
+      pushUnique(join(osDirs.localAppDataDir, 'OpenClaw'));
+      pushUnique(join(osDirs.appDataDir, 'openclaw'));
+      pushUnique(join(osDirs.localAppDataDir, 'openclaw'));
+    } else {
+      pushUnique(join(osDirs.xdgConfigHome, 'openclaw'));
+      pushUnique(join(osDirs.xdgDataHome, 'openclaw'));
+      pushUnique(join(osDirs.xdgConfigHome, 'OpenClaw'));
+      pushUnique(join(osDirs.xdgDataHome, 'OpenClaw'));
+    }
+  }
+
+  return out;
+}
+
+function resolveAutoGlobalSkillsDir(agent, { homeDir, projectDir, envInfo, env }) {
+  const defaultResolved = agent.globalSkillsDir
+    ? resolveCandidatePath(agent.globalSkillsDir, { homeDir, projectDir, envInfo, env })
+    : null;
+  if (agent.id !== 'codex' && agent.id !== 'openclaw') {
+    return defaultResolved;
+  }
+
+  if (defaultResolved) {
+    const pMod = isWindowsStylePath(defaultResolved) ? path.win32 : path;
+    if (existsSilent(defaultResolved) || existsSilent(pMod.dirname(defaultResolved))) {
+      return defaultResolved;
+    }
+  }
+
+  const candidates = getAutoDiscoveryCandidates(agent.id, { homeDir, env, envInfo });
+  for (const candidate of candidates) {
+    if (!existsSilent(candidate)) continue;
+    const pMod = isWindowsStylePath(candidate) ? path.win32 : path.posix;
+    const base = pMod.basename(candidate).toLowerCase();
+    return base === 'skills' ? candidate : pMod.join(candidate, 'skills');
+  }
+  return defaultResolved;
 }
 
 function isSkippedEntryName(name) {
@@ -132,8 +272,9 @@ async function copySkillDereferencedSafe(
 ) {
   if (depth > 16) return stats;
   const realDir = await fs.realpath(srcDir).catch(() => path.resolve(srcDir));
-  if (visitedRealDirs.has(realDir)) return stats;
-  visitedRealDirs.add(realDir);
+  const visitKey = normalizeComparePath(realDir);
+  if (visitedRealDirs.has(visitKey)) return stats;
+  visitedRealDirs.add(visitKey);
   await fs.mkdir(destDir, { recursive: true });
 
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
@@ -152,8 +293,7 @@ async function copySkillDereferencedSafe(
         stats.skippedEntries += 1;
         continue;
       }
-      const insideSource =
-        targetReal === rootRealSource || targetReal.startsWith(rootRealSource + path.sep);
+      const insideSource = isPathInsideOrEqual(targetReal, rootRealSource);
       if (!insideSource || isSkippedEntryName(path.basename(targetReal))) {
         stats.skippedEntries += 1;
         continue;
@@ -177,7 +317,7 @@ async function copySkillDereferencedSafe(
     }
   }
 
-  visitedRealDirs.delete(realDir);
+  visitedRealDirs.delete(visitKey);
   return stats;
 }
 
@@ -236,7 +376,9 @@ export async function detectInstalledAgents({
   homeDir = os.homedir(),
   projectDir = '',
   envInfo = detectEnvironment(),
+  env,
 } = {}) {
+  const effectiveEnv = env ?? (homeDir === os.homedir() ? process.env : {});
   const list = Array.isArray(registry) ? registry : registry?.agents || [];
   const builtInCount = list.filter((a) => !a.custom).length;
   const customCount = list.filter((a) => a.custom).length;
@@ -256,22 +398,42 @@ export async function detectInstalledAgents({
     }
 
     const matchedPaths = [];
-    for (const candidate of candidates) {
-      const resolved = resolveCandidatePath(candidate, { homeDir, projectDir, envInfo });
-      if (!resolved) continue;
-      if (await pathExists(resolved)) {
+    const seenMatched = new Set();
+    const recordMatch = (resolved) => {
+      if (!resolved) return;
+      const key = normalizeComparePath(resolved);
+      if (!key || seenMatched.has(key)) return;
+      if (existsSilent(resolved)) {
+        seenMatched.add(key);
         matchedPaths.push(resolved);
+      }
+    };
+
+    for (const candidate of candidates) {
+      const resolved = resolveCandidatePath(candidate, { homeDir, projectDir, envInfo, env: effectiveEnv });
+      recordMatch(resolved);
+    }
+    if (!agent.custom && (agent.id === 'codex' || agent.id === 'openclaw')) {
+      for (const extraCandidate of getAutoDiscoveryCandidates(agent.id, {
+        homeDir,
+        env: effectiveEnv,
+        envInfo,
+      })) {
+        recordMatch(extraCandidate);
       }
     }
 
     const isDetectedOnDisk = matchedPaths.length > 0;
     if (!isDetectedOnDisk && !agent.custom) continue;
 
-    const resolvedGlobalSkillsDir = agent.globalSkillsDir
-      ? resolveCandidatePath(agent.globalSkillsDir, { homeDir, projectDir, envInfo })
-      : null;
+    const resolvedGlobalSkillsDir = resolveAutoGlobalSkillsDir(agent, {
+      homeDir,
+      projectDir,
+      envInfo,
+      env: effectiveEnv,
+    });
     const resolvedProjectSkillsDir = agent.projectSkillsDir
-      ? resolveCandidatePath(agent.projectSkillsDir, { homeDir, projectDir, envInfo })
+      ? resolveCandidatePath(agent.projectSkillsDir, { homeDir, projectDir, envInfo, env: effectiveEnv })
       : null;
 
     const availableScopes = [];
@@ -281,7 +443,7 @@ export async function detectInstalledAgents({
     detected.push({
       ...agent,
       existsOnDisk: isDetectedOnDisk,
-      matchedPaths: Array.from(new Set(matchedPaths)),
+      matchedPaths,
       resolvedGlobalSkillsDir,
       resolvedProjectSkillsDir,
       availableScopes,
@@ -416,7 +578,9 @@ export async function syncSkillToAgent({
   overwrite = false,
   homeDir = os.homedir(),
   envInfo = detectEnvironment(),
+  env,
 } = {}) {
+  const effectiveEnv = env ?? (homeDir === os.homedir() ? process.env : {});
   if (targetScope !== 'global' && targetScope !== 'project') {
     throw new Error('Please choose either "global" or "project" scope.');
   }
@@ -447,7 +611,7 @@ export async function syncSkillToAgent({
     if (!agent.globalSkillsDir) {
       throw new Error(`${agent.name} does not have a Global skills path configured.`);
     }
-    targetSkillsBase = resolveCandidatePath(agent.globalSkillsDir, { homeDir, projectDir, envInfo }) || '';
+    targetSkillsBase = resolveAutoGlobalSkillsDir(agent, { homeDir, projectDir, envInfo, env: effectiveEnv }) || '';
   } else {
     if (!agent.projectSkillsDir) {
       throw new Error(`${agent.name} does not have a Project skills path configured.`);
@@ -459,10 +623,15 @@ export async function syncSkillToAgent({
     if (!isCustomAbsolute && hasParentTraversalSegment(agent.projectSkillsDir)) {
       throw new Error('Invalid target project skills path.');
     }
-    targetSkillsBase = resolveCandidatePath(agent.projectSkillsDir, { homeDir, projectDir, envInfo }) || '';
+    targetSkillsBase = resolveCandidatePath(agent.projectSkillsDir, {
+      homeDir,
+      projectDir,
+      envInfo,
+      env: effectiveEnv,
+    }) || '';
     if (!isCustomAbsolute && targetSkillsBase) {
-      const resolvedProj = path.resolve(projectDir);
-      if (targetSkillsBase !== resolvedProj && !targetSkillsBase.startsWith(resolvedProj + path.sep)) {
+      const resolvedProj = isWindowsStylePath(projectDir) ? path.win32.resolve(projectDir) : path.resolve(projectDir);
+      if (!isPathInsideOrEqual(targetSkillsBase, resolvedProj)) {
         throw new Error('Target path escapes the active project folder.');
       }
     }
@@ -472,12 +641,13 @@ export async function syncSkillToAgent({
     throw new Error(`Could not resolve a target skills folder for ${agent.name}.`);
   }
 
-  const resolvedTargetBase = path.resolve(targetSkillsBase);
-  const destDir = path.resolve(resolvedTargetBase, safeSkillId);
-  if (!destDir.startsWith(resolvedTargetBase + path.sep)) {
+  const pTarget = isWindowsStylePath(targetSkillsBase) ? path.win32 : path;
+  const resolvedTargetBase = pTarget.resolve(targetSkillsBase);
+  const destDir = pTarget.resolve(resolvedTargetBase, safeSkillId);
+  if (!isPathInside(destDir, resolvedTargetBase)) {
     throw new Error('Invalid destination skill path.');
   }
-  if (destDir === realSource || destDir.startsWith(realSource + path.sep)) {
+  if (isPathInsideOrEqual(destDir, realSource)) {
     throw new Error('Cannot sync a skill folder into itself.');
   }
 

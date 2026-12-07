@@ -1,13 +1,19 @@
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveOsBaseDirs } from './environment.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const APP_ROOT = path.resolve(__dirname, '..', '..');
 
-export function resolveRecommendedDefaults() {
+export function resolveRecommendedDefaults(options = {}) {
+  const osDirs = resolveOsBaseDirs({
+    platform: options.platform ?? process.platform,
+    env: options.env ?? process.env,
+    homeDir: options.homeDir,
+  });
   return {
-    geminiDir: path.join(os.homedir(), '.gemini'),
+    geminiDir: osDirs.geminiDir || path.join(os.homedir(), '.gemini'),
     defaultProjectDir: APP_ROOT,
   };
 }
@@ -16,27 +22,37 @@ export function resolveRecommendedDefaults() {
  * Resolves filesystem paths used by the manager without modifying global defaults unless configured.
  */
 export function resolveManagerPaths(options = {}) {
-  const recommended = resolveRecommendedDefaults();
+  const env = options.env ?? process.env;
+  const osDirs = resolveOsBaseDirs({
+    platform: options.platform ?? process.platform,
+    env,
+    homeDir: options.homeDir,
+  });
+  const recommended = resolveRecommendedDefaults({
+    platform: options.platform ?? process.platform,
+    env,
+    homeDir: options.homeDir,
+  });
   const geminiDir = options.geminiDir
-    || process.env.AGY_MANAGER_GEMINI_DIR
+    || env.AGY_MANAGER_GEMINI_DIR
     || recommended.geminiDir;
 
   const configDir = path.join(geminiDir, 'config');
   const dataDir = options.dataDir
-    || process.env.AGY_MANAGER_DATA_DIR
+    || env.AGY_MANAGER_DATA_DIR
     || path.join(APP_ROOT, '.local-data');
 
   const defaultProjectDir = options.defaultProjectDir
-    || process.env.AGY_MANAGER_PROJECT_DIR
+    || env.AGY_MANAGER_PROJECT_DIR
     || recommended.defaultProjectDir;
 
   const trashDir = options.trashDir
-    || process.env.AGY_MANAGER_TRASH_DIR
-    || path.join(os.homedir(), '.local', 'share', 'Trash');
+    || env.AGY_MANAGER_TRASH_DIR
+    || osDirs.trashDir;
 
   const agentsReposDir = options.agentsReposDir
-    || process.env.AGY_MANAGER_REPOS_DIR
-    || path.join(os.homedir(), '.agents-repos');
+    || env.AGY_MANAGER_REPOS_DIR
+    || path.join(osDirs.homeDir, '.agents-repos');
 
   return {
     appRoot: APP_ROOT,
@@ -76,5 +92,9 @@ export function resolveManagerPaths(options = {}) {
     trashDir,
     defaultProjectDir,
     webDir: path.join(APP_ROOT, 'src', 'web'),
+    xdgConfigHome: osDirs.xdgConfigHome,
+    xdgDataHome: osDirs.xdgDataHome,
+    appSupportDir: osDirs.appSupportDir,
+    globalAgentsHome: osDirs.agentsDir,
   };
 }

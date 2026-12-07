@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isPathInside, pathsEqual } from '../environment.mjs';
 import {
   connectWithPat,
   disconnectGithubBackup,
@@ -23,7 +24,7 @@ import {
   previewSnapshotImport,
   restoreLocalArchive,
 } from '../utilities.mjs';
-import { getRequestLang, isAllowedManagedPath, readJsonBody, resolveTrustedProjectDir, sendJson } from './shared.mjs';
+import { getRequestLang, isAllowedManagedPath, readJsonBody, resolveTrustedProjectDir, resolveUserPath, sendJson } from './shared.mjs';
 
 export async function handleUtilitiesBackupRoutes(req, res, url, paths, ctx) {
   const { options, envInfo, broadcastChange } = ctx;
@@ -210,7 +211,7 @@ export async function handleUtilitiesBackupRoutes(req, res, url, paths, ctx) {
 
   if (req.method === 'POST' && url.pathname === '/api/trash/delete') {
     const body = await readJsonBody(req, undefined, lang);
-    const projectDir = path.resolve(body.projectDir || paths.defaultProjectDir);
+    const projectDir = (body.projectDir ? resolveUserPath(body.projectDir, envInfo) : '') || path.resolve(paths.defaultProjectDir);
     if (!isAllowedManagedPath(body.targetPath || '', paths, projectDir)) {
       return sendJson(res, 400, { error: ts(lang, 'server.errors.trashOutside') });
     }
@@ -223,8 +224,8 @@ export async function handleUtilitiesBackupRoutes(req, res, url, paths, ctx) {
     const realTarget = await fs.realpath(resolvedTarget).catch(() => resolvedTarget);
     const pluginsRoot = path.resolve(paths.pluginsDir);
     const isSelfPluginEntry =
-      realTarget === protectedSelf.realAppRoot ||
-      (resolvedTarget.startsWith(pluginsRoot + path.sep) &&
+      pathsEqual(realTarget, protectedSelf.realAppRoot) ||
+      (isPathInside(resolvedTarget, pluginsRoot) &&
         isProtectedSelfPlugin(path.basename(resolvedTarget), protectedSelf));
     if (isSelfPluginEntry) {
       return sendJson(res, 400, { error: ts(lang, 'server.errors.protectedSelf') });
@@ -284,7 +285,7 @@ export async function handleUtilitiesBackupRoutes(req, res, url, paths, ctx) {
     }
     const sidecarsRoot = path.resolve(paths.configDir, 'sidecars');
     const resolvedSidecar = path.resolve(paths.sidecarDir);
-    if (!resolvedSidecar.startsWith(sidecarsRoot + path.sep)) {
+    if (!isPathInside(resolvedSidecar, sidecarsRoot)) {
       return sendJson(res, 400, {
         error: ts(lang, 'server.errors.sidecarOutside'),
       });

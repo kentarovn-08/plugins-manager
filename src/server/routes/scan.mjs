@@ -3,7 +3,7 @@ import path from 'node:path';
 import { classifyFunctionGroup, classifyPublisherTier, matchGoalToItems, recommendSkillsForProject } from '../analyzer.mjs';
 import { analyzePlacementAdvice, detectStaleConfigs } from '../dashboard-advisor.mjs';
 import { detectConflictsAndDuplicates } from '../duplicates.mjs';
-import { describePathMismatch, detectEnvironment } from '../environment.mjs';
+import { describePathMismatch, detectEnvironment, pathsEqual } from '../environment.mjs';
 import { analyzeHealth } from '../health.mjs';
 import { ts } from '../i18n-server.mjs';
 import { discoverProjects, scanEnvironment, scanProjectCustomizations } from '../scanner.mjs';
@@ -16,6 +16,7 @@ import {
 import { detectCurrentWorkspace } from '../workspace-detect.mjs';
 import {
   collectWatchKeys,
+  getPathMapEntry,
   getRequestLang,
   isInsideRealManagedRoots,
   readJsonBody,
@@ -188,11 +189,21 @@ export async function buildEnrichedScan(ctx, runtimePaths, requestedProjectDir, 
     recommendedGeminiDir: recommendedDefaults.geminiDir,
     recommendedProjectDir: recommendedDefaults.defaultProjectDir,
   };
+  const portInfo = typeof ctx.getPortInfo === 'function' ? ctx.getPortInfo() : null;
+  result.serverPort = {
+    port: portInfo?.port ?? null,
+    requestedPort: portInfo?.requestedPort ?? null,
+    portSource: portInfo?.portSource ?? 'default',
+    fellBack: Boolean(portInfo?.fellBack),
+    fellBackFromPort: portInfo?.fellBackFromPort ?? null,
+    defaultPort: portInfo?.defaultPort ?? 4318,
+    isSidecar: Boolean(portInfo?.isSidecar),
+    fixedPort: preferences.fixedPort ?? null,
+  };
   result.newCount = newKeys.size;
   result.preferences = preferences;
-  result.hiddenKeys = Array.isArray(preferences.hiddenByProject?.[result.activePaths.activeProjectDir])
-    ? preferences.hiddenByProject[result.activePaths.activeProjectDir]
-    : [];
+  const hiddenEntry = getPathMapEntry(preferences.hiddenByProject, result.activePaths.activeProjectDir);
+  result.hiddenKeys = Array.isArray(hiddenEntry) ? hiddenEntry : [];
   result.learnedCount = learnedSet.size;
   result.tags = tagsData.tags;
   result.tagAssignments = tagsData.assignments;
@@ -212,7 +223,7 @@ export async function buildEnrichedScan(ctx, runtimePaths, requestedProjectDir, 
     reviewedMap: preferences.reviewedStale || {},
     lang,
   });
-  const savedProjectType = preferences.projectTypeByProject?.[result.activePaths.activeProjectDir] || null;
+  const savedProjectType = getPathMapEntry(preferences.projectTypeByProject, result.activePaths.activeProjectDir, null);
   result.projectRecommendations = await recommendSkillsForProject({
     projectDir: result.activePaths.activeProjectDir,
     scanResult: result,
@@ -227,6 +238,7 @@ export async function handleScanRoutes(req, res, url, paths, ctx) {
     options,
     envInfo,
     isSidecar,
+    getPortInfo,
     prefsStore,
     getChangeSeq,
     getRuntimePaths,
@@ -237,7 +249,11 @@ export async function handleScanRoutes(req, res, url, paths, ctx) {
   const lang = await getRequestLang(ctx, req, url);
 
   if (req.method === 'GET' && (url.pathname === '/api/health' || url.pathname === '/api/env')) {
-    const localizedEnv = lang === 'en' ? envInfo : detectEnvironment({ lang });
+    const [localizedEnv, prefs] = await Promise.all([
+      Promise.resolve(lang === 'en' ? envInfo : detectEnvironment({ lang })),
+      prefsStore ? prefsStore.get().catch(() => ({})) : Promise.resolve({}),
+    ]);
+    const portInfo = typeof getPortInfo === 'function' ? getPortInfo() : {};
     return sendJson(res, 200, {
       ok: true,
       mode: isSidecar ? 'sidecar' : 'local-preview',
@@ -245,6 +261,13 @@ export async function handleScanRoutes(req, res, url, paths, ctx) {
       geminiDir: paths.geminiDir,
       defaultProjectDir: paths.defaultProjectDir,
       nodeVersion: process.version,
+      port: portInfo.port ?? null,
+      requestedPort: portInfo.requestedPort ?? null,
+      portSource: portInfo.portSource ?? 'default',
+      fellBack: Boolean(portInfo.fellBack),
+      fellBackFromPort: portInfo.fellBackFromPort ?? null,
+      defaultPort: portInfo.defaultPort ?? 4318,
+      fixedPort: prefs?.fixedPort ?? null,
     });
   }
 
@@ -303,7 +326,7 @@ export async function handleScanRoutes(req, res, url, paths, ctx) {
     if (
       detected.detected &&
       detected.path &&
-      !projects.some((p) => path.resolve(p.path) === path.resolve(detected.path))
+      !projects.some((p) => pathsEqual(p.path, detected.path))
     ) {
       const saved = await saveCustomProject(paths.customProjectsFile, detected.path, detected.name, envInfo, { lang });
       if (saved.ok) {
@@ -330,17 +353,17 @@ export async function handleScanRoutes(req, res, url, paths, ctx) {
     if (!rawProjectDir || !rawProjectDir.trim()) {
       return sendJson(res, 400, { error: ts(lang, 'server.errors.chooseProjectInspect') });
     }
-    const targetDir = path.resolve(rawProjectDir);
+    const targetDir = resolveUserPath(rawProjectDir, envInfo);
     const projects = await discoverProjects({
       projectsRegistryDir: paths.projectsRegistryDir,
       customProjectsFile: paths.customProjectsFile,
       fallbackProjectDir: paths.defaultProjectDir,
     });
-    const allowed = projects.some((p) => path.resolve(p.path) === targetDir);
-    if (!allowed) {
+    const matchedProject = projects.find((p) => pathsEqual(p.path, targetDir));
+    if (!matchedProject) {
       return sendJson(res, 400, { error: ts(lang, 'server.errors.chooseFromList') });
     }
-    const out = await scanProjectCustomizations(targetDir, { ...options, lang });
+    const out = await scanProjectCustomizations(matchedProject.path, { ...options, lang });
     return sendJson(res, 200, out);
   }
 
@@ -434,7 +457,7 @@ export async function handleScanRoutes(req, res, url, paths, ctx) {
     const effectiveType =
       requestedType === 'auto'
         ? null
-        : requestedType || prefs.projectTypeByProject?.[trustedProjectDir] || null;
+        : requestedType || getPathMapEntry(prefs.projectTypeByProject, trustedProjectDir, null);
     const rec = await recommendSkillsForProject({
       projectDir: trustedProjectDir,
       scanResult: rawScan,
